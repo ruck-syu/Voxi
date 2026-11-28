@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump (auto derives from commits since the last tag)"
+        description: "Version bump (auto = patch)"
         type: choice
         default: auto
         options:

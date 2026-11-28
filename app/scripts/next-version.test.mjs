@@ -150,10 +150,10 @@ test('releases patch by default for plain-English PR merges touching app/ or cra
   assert.match(plan.releaseNotes, /compare\/v0\.0\.3\.\.\.v0\.0\.4/);
 });
 
-test('bumps minor for feat:, minor for breaking changes before 1.0, major after', (t) => {
+test('auto bumps patch even for feat: and breaking titles; minor and major need a manual bump', (t) => {
   const repo = makeRepo(t);
   repo.writeAndCommit({ 'app/src/main.ts': 'v1\n' }, 'Initial app');
-  repo.tag('v0.0.3');
+  repo.tag('v0.1.0');
 
   repo.mergePr({
     branch: 'feat/schedules',
@@ -161,13 +161,6 @@ test('bumps minor for feat:, minor for breaking changes before 1.0, major after'
     prTitle: 'feat: add recurring schedules',
     commits: [{ files: { 'app/src/main.ts': 'v2\n' }, message: 'Add scheduler loop' }],
   });
-
-  const minorPlan = computeReleasePlan({ repoDir: repo.dir });
-  assert.equal(minorPlan.shouldRelease, true);
-  assert.equal(minorPlan.bump, 'minor');
-  assert.equal(minorPlan.version, '0.1.0');
-
-  repo.tag('v0.1.0');
   repo.mergePr({
     branch: 'feat/v1',
     prNumber: 26,
@@ -175,24 +168,15 @@ test('bumps minor for feat:, minor for breaking changes before 1.0, major after'
     commits: [{ files: { 'app/src/main.ts': 'v3\n' }, message: 'Finalize grammar' }],
   });
 
-  const breakingPlan = computeReleasePlan({ repoDir: repo.dir });
-  assert.equal(breakingPlan.shouldRelease, true);
-  assert.equal(breakingPlan.bump, 'minor');
-  assert.equal(breakingPlan.version, '0.2.0');
+  const autoPlan = computeReleasePlan({ repoDir: repo.dir });
+  assert.equal(autoPlan.shouldRelease, true);
+  assert.equal(autoPlan.bump, 'patch');
+  assert.equal(autoPlan.version, '0.1.1');
 
+  const manualMinor = computeReleasePlan({ repoDir: repo.dir, event: 'workflow_dispatch', bump: 'minor' });
+  assert.equal(manualMinor.version, '0.2.0');
   const manualMajor = computeReleasePlan({ repoDir: repo.dir, event: 'workflow_dispatch', bump: 'major' });
   assert.equal(manualMajor.version, '1.0.0');
-
-  repo.tag('v1.0.0');
-  repo.mergePr({
-    branch: 'feat/v2',
-    prNumber: 27,
-    prTitle: 'feat!: replace the command grammar',
-    commits: [{ files: { 'app/src/main.ts': 'v4\n' }, message: 'New grammar' }],
-  });
-  const majorPlan = computeReleasePlan({ repoDir: repo.dir });
-  assert.equal(majorPlan.bump, 'major');
-  assert.equal(majorPlan.version, '2.0.0');
 });
 
 test('honors [skip release] without blocking subsequent app PRs', (t) => {
@@ -306,8 +290,8 @@ test('CLI writes github outputs and note files, and enforces --require-release',
 
   const ghOut = fs.readFileSync(outFile, 'utf8');
   assert.match(ghOut, /^should_release=true$/m);
-  assert.match(ghOut, /^version=0\.1\.0$/m);
-  assert.match(ghOut, /^bump=minor$/m);
+  assert.match(ghOut, /^version=0\.0\.4$/m);
+  assert.match(ghOut, /^bump=patch$/m);
   assert.match(ghOut, /^previous_tag=v0\.0\.3$/m);
 
   const updaterNotes = fs.readFileSync(updaterFile, 'utf8');
@@ -318,7 +302,7 @@ test('CLI writes github outputs and note files, and enforces --require-release',
   assert.match(releaseNotes, /not notarized yet/);
 
   // Tagging HEAD means no app changes remain, so --require-release must fail.
-  repo.tag('v0.1.0');
+  repo.tag('v0.0.4');
   assert.throws(
     () =>
       execFileSync(process.execPath, [SCRIPT_PATH, '--repo', repo.dir, '--require-release'], {

@@ -305,15 +305,9 @@ export function computeReleasePlan({
     }
   }
 
-  // Before 1.0, breaking changes bump the minor version (0.x semver
-  // convention). Only an explicit manual `major` bump reaches 1.0.0.
-  let chosenBump =
-    requestedBump === 'auto'
-      ? maxBump(entries.map((entry) => entry.classification.bump))
-      : requestedBump;
-  if (requestedBump === 'auto' && chosenBump === 'major' && (latest?.major ?? 0) === 0) {
-    chosenBump = 'minor';
-  }
+  // `auto` always bumps the patch version, whatever the PR titles say.
+  // Minor and major releases need an explicit manual `bump`.
+  const chosenBump = requestedBump === 'auto' ? 'patch' : requestedBump;
   const version = bumpVersion(latest, chosenBump);
   const tag = `v${version}`;
 

@@ -178,7 +178,7 @@ struct AppState {
 
 impl AppState {
     fn data_dir(&self) -> &std::path::Path {
-        self.settings_path.parent().expect("settings path is inside the app data directory")
+        self.reports_path.parent().expect("reports path is inside the app data directory")
     }
 
     fn ensure_settings_writable(&self) -> Result<(), String> {
@@ -831,10 +831,9 @@ fn plan_input_routed(
     let rule_intent = classified.ok();
 
     let model_fallback = model.mode == plan_model::RoutingMode::Fallback;
-    // In fallback mode, a parsed command takes precedence over saved shortcuts.
-    // Saved phrases can use wording the parser cannot run as a command.
-    // Resolve exact phrases and near misses before any model inference.
-    let shortcut = if undo_entry_id.is_some() || (model_fallback && classified.is_ok()) {
+    // An exact saved shortcut wins over the rule parser and the model.
+    // A near miss can match a shortcut only when rules and vocabulary miss.
+    let shortcut = if undo_entry_id.is_some() {
         None
     } else {
         let settings =

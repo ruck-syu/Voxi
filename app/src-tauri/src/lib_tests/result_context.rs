@@ -172,7 +172,8 @@ fn model_fallback_previews_filtered_transfers_on_grammar_misses() {
 
 #[test]
 fn disabled_local_model_skips_fallback_with_a_package_on_disk() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    f.state.settings_path = f.home.join("config/settings.json");
     for file in voxi_tiny_native::PLAN_FILES {
         f.write(&format!("models/{}/{file}", voxi_tiny_native::PLAN_PACKAGE_ID));
     }
@@ -184,7 +185,7 @@ fn disabled_local_model_skips_fallback_with_a_package_on_disk() {
 }
 
 #[test]
-fn fallback_uses_builtins_then_vocabulary_then_shortcuts_before_model() {
+fn fallback_preserves_shortcut_precedence_before_model() {
     const PACK: &str = r#"{
         "schema":1,"version":1,"minAppVersion":"0.0.0","rules":[{
             "id":"relay","intent":"copy","pattern":"^relay (.+) toward (.+)$","replace":"copy $1 to $2",
@@ -193,27 +194,44 @@ fn fallback_uses_builtins_then_vocabulary_then_shortcuts_before_model() {
     }"#;
     let f = Fixture::new();
     let report = f.write("Downloads/report.pdf");
-    for phrase in ["copy report.pdf to Desktop", "relay report.pdf toward Desktop", "run usuals"] {
-        f.state
-            .settings
-            .lock()
-            .unwrap()
-            .shortcuts
-            .push(settings::Shortcut { phrase: phrase.into(), commands: vec!["move report.pdf to Pictures".into()] });
-    }
+    let copy = Action::Copy { from: report.clone(), to: f.home.join("Desktop/report.pdf") };
+    let move_to_pictures = Action::Move { from: report, to: f.home.join("Pictures/report.pdf") };
+    let check_plan = |command, expected| {
+        let outcome = f.command_with_model(command, Fallback, unexpected_inference);
+        assert!(matches!(outcome, Outcome::Plan { model_interpreted: false, .. }), "{command}: {outcome:?}");
+        assert_eq!(f.actions(), std::slice::from_ref(expected), "{command}");
+    };
+    let save_shortcut = |phrase: &str| {
+        f.state.settings.lock().unwrap().shortcuts =
+            vec![settings::Shortcut { phrase: phrase.into(), commands: vec!["move report.pdf to Pictures".into()] }];
+    };
     vocab::with_test_pack(PACK, || {
-        for command in ["copy report.pdf to Desktop", "relay report.pdf toward Desktop", "run usuals"] {
-            let outcome = f.command_with_model(command, Fallback, unexpected_inference);
-            assert!(matches!(outcome, Outcome::Plan { model_interpreted: false, .. }), "{outcome:?}");
-            let action = if command == "run usuals" {
-                Action::Move { from: report.clone(), to: f.home.join("Pictures/report.pdf") }
-            } else {
-                Action::Copy { from: report.clone(), to: f.home.join("Desktop/report.pdf") }
-            };
-            assert_eq!(f.actions(), [action]);
+        let commands = ["copy report.pdf to Desktop", "relay report.pdf toward Desktop"];
+        for command in commands {
+            check_plan(command, &copy);
         }
         let outcome = f.command_with_model("relay absent.pdf toward Desktop", Fallback, unexpected_inference);
         assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find")), "{outcome:?}");
+
+        for command in commands {
+            let near_miss = command.replace("report.pdf", "reports.pdf");
+            save_shortcut(&near_miss);
+            {
+                let settings = f.state.settings.lock().unwrap();
+                assert!(settings.find_shortcut(command).is_none());
+                assert!(settings.find_close_shortcut(command).is_some());
+            }
+            check_plan(command, &copy);
+
+            save_shortcut(command);
+            check_plan(command, &move_to_pictures);
+        }
+
+        save_shortcut("my usuals");
+        for command in ["my usuals", "my usuels"] {
+            assert_eq!(parse::parse_classified(command), Err(parse::ParseFailure::GrammarMiss));
+            check_plan(command, &move_to_pictures);
+        }
     });
 }
 

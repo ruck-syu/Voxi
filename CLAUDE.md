@@ -45,4 +45,4 @@ Use the `quality` job in `.github/workflows/release.yml` as the reference for CI
 
 ## Local plan model
 
-Default and release builds use the same native runtime. Default routing is built-in rules → signed vocabulary packs → saved shortcuts → local `plan_model`. Users can download the optional model in Settings. Voxi verifies each file against its pinned SHA-256 before installing it. Downloads come from GitHub Releases, with an HTTPS base URL override via `VOXI_PLAN_MODEL_URL`. For development, `VOXI_PLAN_MODEL_DIR` selects a local copy of the same package.
+Default and release builds use the same native runtime. Default routing is exact saved shortcuts → built-in rules → signed vocabulary packs → local `plan_model` fallback. Near-miss shortcuts are checked only after a rule and vocabulary miss, before model inference. Users can download the optional model in Settings. Voxi verifies each file against its pinned SHA-256 before installing it. Downloads come from GitHub Releases, with an HTTPS base URL override via `VOXI_PLAN_MODEL_URL`. For development, `VOXI_PLAN_MODEL_DIR` selects a local copy of the same package.

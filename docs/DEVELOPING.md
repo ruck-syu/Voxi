@@ -67,10 +67,11 @@ A nonempty value takes precedence over the downloaded package.
 
 Routing and safety rules:
 
-- Default routing is built-in rules → signed vocabulary packs → saved shortcuts
-  → local `plan_model`. The model can also recover a built-in transfer plan when
-  the source item lookup fails. If inference fails or declines, Voxi shows the
-  original lookup error.
+- Default routing is exact saved shortcuts → built-in rules → signed vocabulary
+  packs → local `plan_model` fallback. Near-miss shortcuts are checked only after
+  a rule and vocabulary miss, before model inference. The model can also recover
+  a built-in transfer plan when the source item lookup fails. If inference fails
+  or declines, Voxi shows the original lookup error.
 - Set `VOXI_MODEL_ROUTING=legacy` to try the model before eligible rules (`0`,
   `false`, and `off` also select legacy mode).
 - Hard refusals, shortcuts, and active result lists keep their existing paths.

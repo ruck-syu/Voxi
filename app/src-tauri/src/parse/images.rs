@@ -26,5 +26,28 @@ pub fn patterns() -> Vec<Pattern> {
                 Some(Intent::ResizeImage { src: typed_src(c, 1, FileType::Images)?, width })
             },
         ),
+        pat("make_image_wide", r"^make\s+(.+?)\s+(\d+)\s*(?:px|pixels?)\s+wide$", |c| {
+            let width = cap(c, 2)?.parse().ok().filter(|w| *w > 0)?;
+            Some(Intent::ResizeImage { src: typed_src(c, 1, FileType::Images)?, width })
+        }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::Source, parse::parse};
+
+    #[test]
+    fn make_wide_requires_a_positive_pixel_width() {
+        for width in ["1200px", "1200 pixel", "1200 pixels"] {
+            assert_eq!(
+                parse(&format!("Make photo.jpg {width} wide")).unwrap(),
+                Intent::ResizeImage { src: Source::item("photo.jpg"), width: 1200 }
+            );
+        }
+        for width in ["0px", "1200", "4294967296px", "50 percent"] {
+            assert!(parse(&format!("Make photo.jpg {width} wide")).is_err(), "{width}");
+        }
+    }
 }

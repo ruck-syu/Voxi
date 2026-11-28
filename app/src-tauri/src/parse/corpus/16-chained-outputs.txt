@@ -22,3 +22,24 @@ create a folder in downloads named test1 and delete its contents including subfo
 delete the contents of test1 => {"intent":"trash","src":{"kind":"set","folder":"test1","filter":{"type":"files"}}}
 delete the contents of the Downloads folder => {"intent":"trash","src":{"kind":"set","folder":"Downloads","filter":{"type":"files"}}}
 delete "contents of report.pdf" => {"intent":"trash","src":{"kind":"item","name":"contents of report.pdf"}}
+
+create a folder in downloads named test1 and zip its contents => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"zip","src":{"kind":"set","filter":{"type":"files"},"folder":"downloads/test1"}}]}
+create a folder in downloads named test1 and convert its contents to png => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"convert_image","src":{"kind":"set","filter":{"type":"images"},"folder":"downloads/test1"},"format":"png"}]}
+create a folder in downloads named test1 and move the contents of the new folder to pictures => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"move","src":{"kind":"set","filter":{"type":"files"},"folder":"downloads/test1"},"to":"pictures"}]}
+create a folder in downloads named test1 and copy all of the files inside it to Documents => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"copy","src":{"kind":"set","filter":{"type":"files"},"folder":"downloads/test1"},"to":"Documents"}]}
+create a folder in downloads named test1 and unzip archive.zip there => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"unzip","src":{"kind":"item","name":"archive.zip"},"destination":"downloads/test1"}]}
+copy a.pdf from Downloads to Desktop and delete it => {"intent":"chain","commands":[{"intent":"copy","src":{"kind":"item","name":"a.pdf","folder":"Downloads"},"to":"Desktop"},{"intent":"trash","src":{"kind":"item","name":"\u0000chain-output"}}]}
+move all PDFs from Downloads to Archive and zip them => {"intent":"chain","commands":[{"intent":"move","src":{"kind":"set","filter":{"type":"pdfs"},"folder":"Downloads"},"to":"Archive"},{"intent":"zip","src":{"kind":"item","name":"\u0000chain-outputs"}}]}
+copy all images from Downloads to Review and convert them to png => {"intent":"chain","commands":[{"intent":"copy","src":{"kind":"set","filter":{"type":"images"},"folder":"Downloads"},"to":"Review"},{"intent":"convert_image","src":{"kind":"item","name":"\u0000chain-outputs"},"format":"png"}]}
+create a folder named Out in Downloads, move PDFs from Desktop into it, and copy them to Documents => {"intent":"chain","commands":[{"intent":"create_folders","names":["Out"],"parent":"Downloads"},{"intent":"move","src":{"kind":"set","filter":{"type":"pdfs"},"folder":"Desktop"},"to":"Downloads/Out"},{"intent":"copy","src":{"kind":"item","name":"\u0000chain-outputs"},"to":"Documents"}]}
+create a folder in downloads named test1 and move "them" to "there" => {"intent":"chain","commands":[{"intent":"create_folders","names":["test1"],"parent":"downloads"},{"intent":"move","src":{"kind":"item","name":"them"},"to":"there"}]}
+move them to Documents then create a folder named Out => !
+
+delete pdfs in downloads subfolders => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+delete the pdfs in downloads subfolders => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+delete pdfs in downloads' subfolders => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+delete the pdfs in downloads's subfolders => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+delete pdfs in downloads subfolders only => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+delete the pdfs in downloads from subfolders => {"intent":"trash","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"}}
+move pdfs from downloads subfolders to documents => {"intent":"move","src":{"kind":"set","filter":{"type":"pdfs","includeSubfolders":true,"onlySubfolders":true},"folder":"downloads"},"to":"documents"}
+copy images in pictures subfolders to backup => {"intent":"copy","src":{"kind":"set","filter":{"type":"images","includeSubfolders":true,"onlySubfolders":true},"folder":"pictures"},"to":"backup"}

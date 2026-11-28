@@ -15,16 +15,23 @@ static SEPARATOR: LazyLock<Regex> =
 static COMMA_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i),\s*(?P<verb>{ACTIONS})(?:\s+|$)")).unwrap());
 static CLAUSE_IS_ACTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i)^\s*(?:(?:in|inside|within|under|on|to|into)\s+\S+\s+)?(?P<verb>{ACTIONS})\s+")).unwrap());
+pub(crate) const CHAIN_OUTPUT: &str = "\0chain-output";
+pub(crate) const CHAIN_OUTPUTS: &str = "\0chain-outputs";
+
+const FOLDER_REFERENCE: &str = r"(?:it|that\s+folder|(?:the\s+)?(?:new|created)\s+folder)";
 static DESTINATION_REFERENCE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\b(?:(?:to|into)\s+(?:it|that\s+folder|(?:the\s+)?(?:new|created)\s+folder)|there)\s*$").unwrap());
-/// Bind content references after creating a folder to the files it contains.
-static CONTENTS_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
-    let it = r"(?:it|that\s+folder|(?:the\s+)?(?:new|created)\s+folder)";
+    LazyLock::new(|| Regex::new(&format!(r"(?i)\s+(?:(?:to|into)\s+(?:{FOLDER_REFERENCE}|there)|there)$")).unwrap());
+static SOURCE_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    let contents = format!(
+        r"(?:all\s+(?:of\s+)?)?(?:its\s+(?:contents?|files)|(?:the\s+)?contents?\s+of\s+{FOLDER_REFERENCE}|(?:everything|(?:the\s+)?files)\s+(?:in|inside)\s+{FOLDER_REFERENCE})"
+    );
     Regex::new(&format!(
-        r"(?i)^(delete|remove|trash|move|copy)\s+(?:all\s+(?:of\s+)?)?(?:its\s+contents?|its\s+files|the\s+contents?\s+of\s+{it}|everything\s+(?:in|inside)\s+{it}|(?:the\s+)?files\s+(?:in|inside)\s+{it})$"
+        r"(?i)^(?P<verb>move|copy|delete|trash|remove|rename|zip(?:\s+up)?|unzip|resize|convert)\s+(?:(?P<contents>{contents})|(?P<output>it|them))(?:\s|$)"
     ))
     .unwrap()
 });
+static FILE_LIST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(move|copy)\s+(\S+\.[a-z0-9]+)\s+and\s+(\S+\.[a-z0-9]+)(\s+from\s+.+)$").unwrap());
 
 fn refused() -> ParseFailure {
     ParseFailure::HardRefusal(RefusalReason::MultipleActions)
@@ -53,20 +60,84 @@ fn separators(outside: &str) -> Vec<regex::Captures<'_>> {
     out
 }
 
-fn outside_syntax(text: &str) -> Option<String> {
-    let outside = phrase::unquoted_text(text)?;
-    // A quote mask must be a barrier, not whitespace that a separator regex
-    // can absorb (e.g. `and "B" then move`). Keep byte offsets unchanged.
-    let masked: Vec<u8> =
-        outside.bytes().zip(text.bytes()).map(|(mask, original)| if mask == b' ' && original != b' ' { b'_' } else { mask }).collect();
-    Some(String::from_utf8(masked).expect("quote mask preserves UTF-8 outside quoted spans"))
+/// Resolve references in their grammatical roles, then let the ordinary
+/// parser validate the whole clause, including anything following a reference.
+fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Result<Intent, ParseFailure> {
+    const PLACEHOLDER: &str = "voxi-chain-output.zip";
+    let unresolved = || ParseFailure::HardRefusal(RefusalReason::UnresolvedReference);
+    let bound_folder = || {
+        // A bound path crosses the ordinary parser as a quoted literal.
+        created.filter(|folder| !folder.contains(['"', '\\'])).ok_or_else(unresolved)
+    };
+    let (mut core, subfolders) = super::split_subfolders(clause);
+    // A scheduled clause must not become a literal destination or filename.
+    let (_, when) = crate::scheduler::extract_schedule(&core, chrono::Local::now()).map_err(|_| refused())?;
+    if when.is_some() {
+        return Err(refused());
+    }
+    let syntax = phrase::syntax_text(&core).ok_or_else(refused)?;
+    let destination = DESTINATION_REFERENCE.find(&syntax);
+    let source = SOURCE_REFERENCE.captures(&syntax);
+    let mut output = None;
+    // Replace from right to left so reference offsets still point into core.
+    if let Some(reference) = destination {
+        let folder = bound_folder()?;
+        core.replace_range(reference.range(), &format!(" to \"{folder}\""));
+    }
+    if let Some(caps) = &source {
+        if let Some(contents) = caps.name("contents") {
+            let folder = bound_folder()?;
+            core.replace_range(contents.range(), &format!("everything in \"{folder}\""));
+        } else if let Some(reference) = caps.name("output") {
+            let plural = reference.as_str().eq_ignore_ascii_case("them");
+            let verb = caps.name("verb").unwrap().as_str().to_ascii_lowercase();
+            if plural && !has_previous {
+                return Err(ParseFailure::HardRefusal(RefusalReason::MissingChainOutputs));
+            }
+            if !has_previous || (plural && matches!(verb.as_str(), "rename" | "unzip" | "resize")) {
+                return Err(unresolved());
+            }
+            output = Some(if plural { CHAIN_OUTPUTS } else { CHAIN_OUTPUT });
+            core.replace_range(reference.range(), PLACEHOLDER);
+        }
+    }
+    let modifier = match subfolders {
+        super::Subfolders::None => "",
+        super::Subfolders::Any => " including subfolders",
+        super::Subfolders::NeedsFolder => " in its subfolders",
+        super::Subfolders::Only => " from subfolders",
+    };
+    core.push_str(modifier);
+    let mut intent = parse_single_classified(&core).map_err(|failure| match failure {
+        ParseFailure::HardRefusal(reason) => ParseFailure::HardRefusal(reason),
+        ParseFailure::GrammarMiss => unresolved(),
+    })?;
+    if destination.is_some() && !matches!(intent, Intent::Move { .. } | Intent::Copy { .. } | Intent::Unzip { .. }) {
+        return Err(refused());
+    }
+    // The archive grammar also yields no filename for "as one archive".
+    // A plural reference without an output clause can use separate archives.
+    if matches!(intent, Intent::Zip { output: None, .. })
+        && let Some(source) = source
+        && (output == Some(CHAIN_OUTPUTS) || source.name("contents").is_some())
+        && !syntax[source.get(0).unwrap().end()..].is_empty()
+    {
+        return Err(ParseFailure::HardRefusal(RefusalReason::InvalidConstraints));
+    }
+    if let Some(output) = output {
+        if !matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == PLACEHOLDER) {
+            return Err(unresolved());
+        }
+        intent.replace_source(Source::item(output));
+    }
+    Ok(intent)
 }
 
 pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
     if let Err(failure) = super::check_length(text) {
         return Some(Err(failure));
     }
-    let outside = outside_syntax(text)?;
+    let outside = phrase::syntax_text(text)?;
     let separators = separators(&outside);
     if separators.is_empty() {
         return None;
@@ -90,85 +161,26 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
         let mut expanded = Vec::new();
         // Only expand explicit filename lists; "and" in filters or literal
         // names must never manufacture a second command.
-        let file_list = Regex::new(r"(?i)^(move|copy)\s+(\S+\.[a-z0-9]+)\s+and\s+(\S+\.[a-z0-9]+)(\s+from\s+.+)$").unwrap();
         for clause in clauses {
-            if let Some(c) = file_list.captures(clause) {
-                expanded.push(format!("{} {}{}", &c[1], &c[2], &c[4]));
-                expanded.push(format!("{} {}{}", &c[1], &c[3], &c[4]));
+            if let Some(c) = FILE_LIST.captures(clause) {
+                expanded.push((format!("{} {}{}", &c[1], &c[2], &c[4]), false));
+                expanded.push((format!("{} {}{}", &c[1], &c[3], &c[4]), true));
             } else {
-                expanded.push(clause.to_string());
+                expanded.push((clause.to_string(), false));
             }
         }
         if expanded.len() > 8 {
             return Err(refused());
         }
-        let source_it = Regex::new(r"(?i)^(move|copy|rename|zip|unzip|resize|convert)\s+it(\s|$)").unwrap();
-        for clause in &expanded {
-            // A trailing "including subfolders" belongs to the whole clause;
-            // set it aside so "into it including subfolders" still binds.
-            let (core, opt_in) = super::split_subfolders(clause);
-            let clause = core.as_str();
-            // Scheduling applies to one command at a time. Do not let a time
-            // clause on one step silently become a literal destination/name.
-            let (_, when) = crate::scheduler::extract_schedule(clause, chrono::Local::now()).map_err(|_| refused())?;
-            if when.is_some() {
+        let mut previous_split = false;
+        for (clause, ends_file_list) in &expanded {
+            let mut intent = resolve_clause(clause, created.as_deref(), !commands.is_empty())?;
+            // The explicit two-name grammar expands into two intents. A
+            // following "them" must never act on only the second name.
+            if previous_split && matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == CHAIN_OUTPUTS) {
                 return Err(refused());
             }
-            let outside = outside_syntax(clause).ok_or_else(refused)?;
-            let reference = DESTINATION_REFERENCE.find(&outside);
-            let rewritten = if let Some(reference) = &reference {
-                let folder = created.as_ref().ok_or_else(refused)?;
-                // Quote the bound path as a literal; reject quote-bearing
-                // paths rather than changing a source literal during binding.
-                if folder.contains(['"', '\\']) {
-                    return Err(refused());
-                }
-                format!("{}to \"{folder}\"", &clause[..reference.start()])
-            } else {
-                clause.to_string()
-            };
-            let (subject, destination) = phrase::split_arguments(&rewritten, &["to", "into"])
-                .map_or((rewritten.as_str(), None), |(subject, to)| (subject, Some(to)));
-            let subject_syntax = outside_syntax(subject).ok_or_else(refused)?;
-            let rewritten = if let Some(c) = CONTENTS_REFERENCE.captures(subject_syntax.trim())
-                && (c[1].eq_ignore_ascii_case("move") || c[1].eq_ignore_ascii_case("copy")) == destination.is_some()
-            {
-                let folder = created.as_ref().ok_or_else(refused)?;
-                if folder.contains(['"', '\\']) {
-                    return Err(refused());
-                }
-                let bound = format!("{} everything in \"{folder}\"", &c[1]);
-                match destination {
-                    Some(to) => format!("{bound} to {to}"),
-                    None => bound,
-                }
-            } else {
-                rewritten
-            };
-            let binds_output = source_it.is_match(&outside);
-            let rewritten = if binds_output {
-                if commands.is_empty() {
-                    return Err(refused());
-                }
-                source_it.replace(&rewritten, "${1} voxi-chain-output.zip${2}").into_owned()
-            } else {
-                rewritten
-            };
-            let rewritten = match opt_in {
-                super::Subfolders::None => rewritten,
-                super::Subfolders::Any => format!("{rewritten} including subfolders"),
-                super::Subfolders::NeedsFolder => format!("{rewritten} in its subfolders"),
-                super::Subfolders::Only => format!("{rewritten} from subfolders"),
-            };
-            let mut intent = parse_single_classified(&rewritten).map_err(|failure| match failure {
-                ParseFailure::HardRefusal(reason) => ParseFailure::HardRefusal(reason),
-                // An unresolved "it"/"the original"/"the copy" in a clause is
-                // a reference with nothing clean to bind to, not a soft miss.
-                ParseFailure::GrammarMiss => ParseFailure::HardRefusal(RefusalReason::UnresolvedReference),
-            })?;
-            if binds_output {
-                intent.replace_source(Source::item("\0chain-output"));
-            }
+            previous_split = *ends_file_list;
             // Bare destinations matching a folder created in this chain bind
             // to its full planned path, regardless of the transfer's source.
             if let Intent::Move { to, .. } | Intent::Copy { to, .. } = &mut intent
@@ -182,9 +194,6 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
                     }
                     *to = Destination::Path((*folder).clone());
                 }
-            }
-            if reference.is_some() && !matches!(intent, Intent::Move { .. } | Intent::Copy { .. }) {
-                return Err(refused());
             }
             if !matches!(
                 intent,
@@ -203,19 +212,18 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
             if let Intent::CreateFolders { names, parent } = &intent {
                 let base = parent.as_deref().unwrap_or("Desktop").trim_end_matches('/');
                 named_folders.extend(names.iter().map(|name| format!("{base}/{name}")));
-                created = if names.len() == 1 {
-                    let base = parent.as_deref().unwrap_or("Desktop").trim_end_matches('/');
-                    Some(format!("{base}/{}", names[0]))
-                } else {
-                    None
-                };
+                created = (names.len() == 1).then(|| format!("{base}/{}", names[0]));
             }
-            if matches!(intent, Intent::ResizeImage { .. }) && !matches!(commands.last(), Some(Intent::ConvertImage { .. })) {
+            if let Intent::ResizeImage { src, .. } = &intent
+                && !matches!(src, Source::Item { name, .. } if name == CHAIN_OUTPUT)
+                && !matches!(commands.last(), Some(Intent::ConvertImage { .. }))
+            {
                 return Err(refused());
             }
             // Keep the pre-existing conservative refusal for zipping and then
             // deleting the original; this is not an output reference.
             if let Intent::Trash { src } = &intent
+                && !matches!(src, Source::Item { name, folder: None } if matches!(name.as_str(), CHAIN_OUTPUT | CHAIN_OUTPUTS))
                 && commands.iter().any(|c| matches!(c, Intent::Zip { src: zipped, .. } if zipped == src))
             {
                 return Err(refused());
@@ -272,6 +280,95 @@ mod tests {
         // A quoted literal named "it" must never become an output reference.
         let Intent::Chain { commands } = parse("copy a.pdf from Downloads to Desktop then zip \"it\"").unwrap() else { panic!() };
         assert!(matches!(&commands[1], Intent::Zip { src: Source::Item { name, .. }, .. } if name == "it"));
+    }
+
+    #[test]
+    fn folder_contents_bind_to_the_same_scope_for_each_verb() {
+        for subject in [
+            "its content",
+            "its contents",
+            "all of its files",
+            "the contents of it",
+            "the content of that folder",
+            "the contents of the new folder",
+            "everything inside the created folder",
+            "all of the files in that folder",
+        ] {
+            for (verb, tail) in [
+                ("move", " to Pictures"),
+                ("copy", " to Pictures"),
+                ("delete", ""),
+                ("remove", ""),
+                ("trash", ""),
+                ("zip", ""),
+                ("convert", " to png"),
+            ] {
+                let command = format!("create a folder in Downloads named Test and {verb} {subject}{tail}");
+                let Intent::Chain { commands } = parse(&command).unwrap_or_else(|why| panic!("{command}: {why}")) else { panic!() };
+                let expected = if verb == "convert" { FileType::Images } else { FileType::Files };
+                assert!(
+                    matches!(commands[1].source(), Some(Source::Set { folder: Some(folder), filter })
+                    if folder == "Downloads/Test" && filter.file_type == Some(expected)),
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn outputs_bind_in_source_position_and_quoted_references_stay_literal() {
+        for (verb, tail) in [
+            ("move", " to Pictures"),
+            ("copy", " to Pictures"),
+            ("delete", ""),
+            ("trash", ""),
+            ("remove", ""),
+            ("zip", ""),
+            ("convert", " to png"),
+            ("unzip", ""),
+            ("rename", " to renamed"),
+            ("resize", " to 800px"),
+        ] {
+            let subjects = if matches!(verb, "unzip" | "rename" | "resize") {
+                &[("it", CHAIN_OUTPUT)][..]
+            } else {
+                &[("it", CHAIN_OUTPUT), ("them", CHAIN_OUTPUTS), ("\"it\"", "it"), ("\"them\"", "them"), ("\"its content\"", "its content")]
+            };
+            for &(subject, expected) in subjects {
+                let command = format!("create a folder named Test and {verb} {subject}{tail}");
+                let Intent::Chain { commands } = parse(&command).unwrap_or_else(|why| panic!("{command}: {why}")) else { panic!() };
+                assert_eq!(commands[1].source(), Some(&Source::item(expected)), "{command}");
+            }
+        }
+        let unresolved = parse("move them to Desktop then create folder named Out").unwrap_err();
+        assert!(unresolved.contains("name the files or folders"));
+        assert!(parse("create a folder named Out then delete it from Downloads").is_err());
+        assert!(parse("copy a.pdf and b.pdf from Downloads to Desktop then delete them").is_err());
+    }
+
+    #[test]
+    fn destinations_bind_for_transfers_and_extraction() {
+        for (verb, subject) in [("move", "report.pdf"), ("copy", "report.pdf"), ("unzip", "archive.zip")] {
+            for (destination, expected) in [
+                ("there", "Desktop/Test"),
+                ("to there", "Desktop/Test"),
+                ("into it", "Desktop/Test"),
+                ("to that folder", "Desktop/Test"),
+                ("into the new folder", "Desktop/Test"),
+                ("to the created folder", "Desktop/Test"),
+                ("into \"there\"", "there"),
+                ("to \"it\"", "it"),
+            ] {
+                let command = format!("create a folder named Test and {verb} {subject} {destination}");
+                let Intent::Chain { commands } = parse(&command).unwrap_or_else(|why| panic!("{command}: {why}")) else { panic!() };
+                let to = match &commands[1] {
+                    Intent::Move { to, .. } | Intent::Copy { to, .. } => to.path(),
+                    Intent::Unzip { destination, .. } => destination.as_deref(),
+                    _ => panic!("{command}: {:?}", commands[1]),
+                };
+                assert_eq!(to, Some(expected), "{command}");
+            }
+        }
     }
 
     #[test]

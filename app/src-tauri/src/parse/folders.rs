@@ -2,7 +2,7 @@
 
 use super::{
     Pattern, cap, checked_pat, pat,
-    phrase::{bad_destination, clean_name, folder_target, split_arguments, unquoted_text},
+    phrase::{bad_destination, clean_name, folder_target, split_arguments, starts_with_non_name_word, syntax_text, unquoted_text},
 };
 use crate::model::Intent;
 use regex::Regex;
@@ -31,6 +31,57 @@ fn folder_names(text: &str) -> Option<Vec<String>> {
     }
     names.push(list_name(&text[start..]));
     (!names.iter().any(String::is_empty)).then_some(names)
+}
+
+/// This word order has no "named" marker. Require each unquoted member to
+/// look like a single name, and use quotes for prose or reserved words.
+fn names_before_location(text: &str) -> Option<Intent> {
+    static LOCATION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(.+?)\s+folders?\s+(?:in|on|inside|within|under)\s+(.+)$").unwrap());
+    let syntax = syntax_text(text)?;
+    let caps = LOCATION.captures(&syntax)?;
+    let names = caps.get(1)?;
+    let parent = &text[caps.get(2)?.range()];
+    if bad_destination(parent) {
+        return None;
+    }
+    let mut result = Vec::new();
+    let mut start = names.start();
+    let ends = LIST_SEP.find_iter(names.as_str()).map(|sep| (names.start() + sep.start(), names.start() + sep.end()));
+    for (end, next) in ends.chain(std::iter::once((names.end(), names.end()))) {
+        let raw = text[start..end].trim();
+        start = next;
+        let name = clean_name(raw);
+        let is_quoted = super::phrase::quoted_ranges(raw).is_ok_and(|ranges| ranges == [(0, raw.len())]);
+        if name.is_empty()
+            || name.contains(['/', '\\'])
+            || (!is_quoted
+                && (bad_destination(raw)
+                    || starts_with_non_name_word(raw)
+                    || matches!(
+                        raw.to_ascii_lowercase().as_str(),
+                        "another"
+                            | "others"
+                            | "couple"
+                            | "rest"
+                            | "files"
+                            | "folders"
+                            | "new"
+                            | "none"
+                            | "here"
+                            | "there"
+                            | "several"
+                            | "multiple"
+                            | "everything"
+                    )
+                    || name.chars().all(|ch| ch.is_ascii_digit())
+                    || !raw.chars().all(|ch| ch.is_alphanumeric() || "_-.".contains(ch))))
+        {
+            return None;
+        }
+        result.push(name);
+    }
+    Some(Intent::CreateFolders { names: result, parent: Some(clean_name(parent)) })
 }
 
 pub fn patterns() -> Vec<Pattern> {
@@ -69,6 +120,7 @@ pub fn patterns() -> Vec<Pattern> {
                 Some(Intent::CreateFolders { names, parent })
             },
         ),
+        pat("create_named_folders_before_location", r"^(?:create|make|add|new)\s+(.+)$", |c| names_before_location(&cap(c, 1)?)),
         checked_pat(
             "sort",
             r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)\s+(.+?)\s+(?:by|into)\s+(type|types|kind|file\s+type|extension|month|months|date)(?:\s+folders?)?(?:\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",
@@ -92,4 +144,32 @@ pub fn patterns() -> Vec<Pattern> {
             },
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse::parse;
+
+    #[test]
+    fn names_can_precede_a_located_folder_noun() {
+        for location in ["in", "on", "inside", "within", "under"] {
+            for (subject, names) in [
+                ("Archive and Backup folders", ["Archive", "Backup"]),
+                (r#""Atlas and Birch" and "Cedar" folder"#, ["Atlas and Birch", "Cedar"]),
+            ] {
+                assert_eq!(
+                    parse(&format!("Make {subject} {location} Desktop")).unwrap(),
+                    Intent::CreateFolders { names: names.map(str::to_string).to_vec(), parent: Some("Desktop".into()) }
+                );
+            }
+        }
+        for subject in ["a", "an", "the", "some", "some and Backup", "Archive and many", "several", "3"] {
+            assert!(parse(&format!("Make {subject} folders on Desktop")).is_err(), "{subject}");
+        }
+        assert_eq!(
+            parse("Make \"Some\" folder on Desktop").unwrap(),
+            Intent::CreateFolders { names: vec!["Some".into()], parent: Some("Desktop".into()) }
+        );
+    }
 }

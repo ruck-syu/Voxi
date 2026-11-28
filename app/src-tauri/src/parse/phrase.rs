@@ -150,6 +150,15 @@ pub(crate) fn unquoted_text(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// Mask quoted spans with non-whitespace barriers, keeping byte offsets.
+pub(super) fn syntax_text(s: &str) -> Option<String> {
+    let mut out = s.to_string();
+    for (start, end) in quoted_ranges(s).ok()?.into_iter().rev() {
+        out.replace_range(start..end, &"_".repeat(end - start));
+    }
+    Some(out)
+}
+
 fn quoted(s: &str) -> bool {
     quoted_ranges(s).is_ok_and(|ranges| ranges == vec![(0, s.len())])
 }
@@ -473,6 +482,10 @@ const NOT_A_NAME: &[&str] = &[
     "light",
     "empty",
 ];
+
+pub(super) fn starts_with_non_name_word(syntax: &str) -> bool {
+    syntax.split_whitespace().next().is_some_and(|word| NOT_A_NAME.contains(&word.to_ascii_lowercase().as_str()))
+}
 
 fn month_number(name: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];

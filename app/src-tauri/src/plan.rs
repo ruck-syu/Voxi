@@ -8,6 +8,7 @@ use crate::model::{
     ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, DOC_EXTS, DateField, DayRef, Destination, FileType, Filter, IMAGE_EXTS,
     INSTALLER_EXTS, ImageFormat, InfoRow, Intent, Source, VIDEO_EXTS,
 };
+use crate::parse::{CHAIN_OUTPUT, CHAIN_OUTPUTS};
 use crate::{pdf, search};
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -126,7 +127,7 @@ pub struct Planner<'a> {
     notes: Vec<Option<String>>,
     warnings: Vec<String>,
     planned_dirs: HashSet<PathBuf>,
-    chain_input: Option<PathBuf>,
+    chain_input: Vec<PathBuf>,
     now: DateTime<Local>,
     search: search::Search,
     scope: Option<crate::scope::Snapshot>,
@@ -170,7 +171,7 @@ impl<'a> Planner<'a> {
             notes: Vec::new(),
             warnings: Vec::new(),
             planned_dirs: HashSet::new(),
-            chain_input: None,
+            chain_input: Vec::new(),
             now: Local::now(),
             search: search::Search::default().with_roots(roots),
             scope: None,
@@ -307,8 +308,8 @@ impl<'a> Planner<'a> {
             Intent::SplitPdf { src } => self.split(src)?,
             Intent::ExtractPages { src, from, to, output } => self.extract(src, *from, *to, output.as_deref())?,
             Intent::ImagesToPdf { src, output } => self.images_to_pdf(src, output.as_deref())?,
-            Intent::Zip { src, output } => self.zip(src, output.as_deref())?,
-            Intent::Unzip { src, destination } => self.unzip(src, destination.as_deref())?,
+            Intent::Zip { src, output } => self.zip(src, output.as_deref(), false)?,
+            Intent::Unzip { src, destination } => self.unzip(src, destination.as_deref(), &HashSet::new())?,
             Intent::Trash { src } => self.trash(src)?,
             Intent::List { src } => return self.list(src).map(Step::Finished),
             Intent::Count { src } => return self.count(src).map(Step::Finished),
@@ -627,9 +628,9 @@ impl<'a> Planner<'a> {
         transfer_source: bool,
     ) -> Result<PathBuf, Stop> {
         let read_only = kind == search::LookupKind::ReadOnly;
-        if name == "\0chain-output"
+        if name == CHAIN_OUTPUT
             && folder.is_none()
-            && let Some(path) = &self.chain_input
+            && let [path] = self.chain_input.as_slice()
         {
             return Ok(path.clone());
         }
@@ -875,6 +876,18 @@ impl<'a> Planner<'a> {
         let read_only = expansion == Expansion::ReadOnly;
         let direct_by_default = matches!(expansion, Expansion::DirectChanges | Expansion::Transfer);
         match src {
+            Source::Item { name, folder: None } if name == CHAIN_OUTPUTS => {
+                if self.chain_input.is_empty() {
+                    return problem("Name the files or folders to use, or put this command after a step that produces them.");
+                }
+                Ok(ExpandedSource {
+                    paths: self.chain_input.clone(),
+                    label: "the previous command".into(),
+                    folder: None,
+                    nested: 0,
+                    skipped_note: String::new(),
+                })
+            }
             Source::Item { name, folder } => {
                 let kind = if read_only { search::LookupKind::ReadOnly } else { search::LookupKind::Item };
                 let p = self.resolve_named_item(name, folder.as_deref(), kind, expansion == Expansion::Transfer)?;
@@ -1311,8 +1324,9 @@ impl<'a> Planner<'a> {
             return problem("Chain between 2 and 8 commands.");
         }
         let mut deps = Dependencies::default();
-        let mut previous = None;
-        let mut created_targets = HashSet::new();
+        let mut previous = Vec::new();
+        let mut previous_folder = None;
+        let mut created_targets = HashSet::<PathBuf>::new();
         for (index, intent) in commands.iter().enumerate() {
             if !matches!(
                 intent,
@@ -1328,68 +1342,108 @@ impl<'a> Planner<'a> {
             ) {
                 return problem("This command cannot be included in a file-changing chain.");
             }
+            let missing_outputs =
+                |step| format!("Command {step} uses ‘them’, but the previous command produced no items. Name the files or folders to use.");
             let mut bound = intent.clone();
-            let explicit_it = matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == "\0chain-output");
-            // A named convert output is also an explicit dependency. Bind to
-            // the actual reserved output, including its collision suffix.
-            let converted = match (intent, self.actions.last()) {
-                (
-                    Intent::ResizeImage { src: Source::Item { name, folder: None }, .. },
-                    Some(Action::ConvertImage { path, output, format }),
-                ) => {
-                    let wanted = path.with_extension(format.ext());
-                    let requested = if Path::new(name).is_absolute() { PathBuf::from(name) } else { self.roots.home.join(name) };
-                    same_path(&wanted, &requested).then(|| output.clone())
+            match intent.source() {
+                Some(Source::Item { name, folder: None }) if name == CHAIN_OUTPUTS => {
+                    if previous.is_empty() {
+                        return problem(missing_outputs(index + 1));
+                    }
+                    self.chain_input = std::mem::take(&mut previous);
                 }
+                Some(Source::Item { name, folder: None }) if name == CHAIN_OUTPUT => {
+                    if matches!(intent, Intent::Zip { .. })
+                        && let Some(folder) = previous_folder.take()
+                    {
+                        self.chain_input.push(folder);
+                    } else if previous.len() == 1 {
+                        self.chain_input = std::mem::take(&mut previous);
+                    } else {
+                        return problem(format!(
+                            "Command {} uses ‘it’, but the previous command has no single output. Name one file or folder, or run the commands separately.",
+                            index + 1
+                        ));
+                    }
+                }
+                // A named convert output can also be an explicit dependency.
+                // Bind to the reserved path, including its collision suffix.
+                Some(Source::Item { name, folder: None }) if matches!(intent, Intent::ResizeImage { .. }) => {
+                    if let ([actual], Some(Action::ConvertImage { path, format, .. })) = (previous.as_slice(), self.actions.last()) {
+                        let wanted = path.with_extension(format.ext());
+                        let requested = if Path::new(name).is_absolute() { PathBuf::from(name) } else { self.roots.home.join(name) };
+                        if same_path(&wanted, &requested) {
+                            self.chain_input.push(actual.clone());
+                            bound.replace_source(Source::item(CHAIN_OUTPUT));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let dependent = !self.chain_input.is_empty();
+            let reads_created = match bound.source() {
+                Some(Source::Set { folder: Some(folder), .. }) => self
+                    .resolve_folder(folder, Some(&self.roots.desktop()))
+                    .ok()
+                    .filter(|dir| created_targets.iter().any(|target| same_path(target, dir))),
                 _ => None,
             };
-            self.chain_input = if explicit_it { previous.clone() } else { converted };
-            if explicit_it && self.chain_input.is_none() {
-                return problem(format!(
-                    "Command {} uses ‘it’, but the previous command has no single output. Name one file or folder, or run the commands separately.",
-                    index + 1
-                ));
-            }
-            let dependent = self.chain_input.is_some();
-            if dependent {
-                bound.replace_source(Source::item("\0chain-output"));
-            }
-            // A step that reads a folder this chain creates has nothing to do
-            // while that folder is new: "create a folder named X and delete
-            // its contents every day" creates X now and empties it on later runs.
-            if let Some(Source::Set { folder: Some(folder), .. }) = bound.source()
-                && let Ok(dir) = self.resolve_folder(folder, Some(&self.roots.desktop()))
-                && !dir.exists()
-                && created_targets.iter().any(|target: &PathBuf| same_path(target, &dir))
-            {
-                self.warnings.push(format!("“{}” is new, so command {} has nothing to do yet.", file_name(&dir), index + 1));
-                #[cfg(test)]
-                if let Some(ends) = &mut self.chain_action_ends {
-                    ends.push(self.actions.len());
+            if let Some(dir) = &reads_created {
+                if deps.files.iter().any(|path| overlaps(path, dir)) {
+                    return problem(format!(
+                        "Command {} reads a folder changed by an earlier step. Use ‘them’ to select the previous command's outputs, or run the commands separately.",
+                        index + 1
+                    ));
                 }
-                previous = None;
-                continue;
+                // The folder doesn't exist yet. Its empty contents can be
+                // skipped this run, leaving scheduled reruns to read it on disk.
+                if !dir.exists() {
+                    self.warnings.push(format!("“{}” is new, so command {} has nothing to do yet.", file_name(dir), index + 1));
+                    #[cfg(test)]
+                    if let Some(ends) = &mut self.chain_action_ends {
+                        ends.push(self.actions.len());
+                    }
+                    previous.clear();
+                    previous_folder = None;
+                    continue;
+                }
             }
             let start = self.actions.len();
-            if let Intent::CreateFolders { names, parent } = &bound {
-                let (_, parent) = self.create_folders(names, parent.as_deref())?;
-                created_targets.extend(names.iter().map(|name| parent.join(name)));
-            } else {
-                match self.step(&bound, history) {
-                    // An idle step makes the whole chain idle if nothing has
-                    // been drafted. Otherwise it aborts planning and discards
-                    // the draft.
-                    Err(stop @ Stop::NothingToChange(_)) if self.actions.is_empty() => return Err(stop),
-                    Err(Stop::NothingToChange(message)) => return problem(message),
-                    Err(stop) => return Err(stop),
-                    Ok(Step::Finished(_)) => return problem("Every step in a chain must change files."),
-                    Ok(Step::Changes(_)) => {}
+            let result = match &bound {
+                Intent::CreateFolders { names, parent } => {
+                    let (title, parent) = self.create_folders(names, parent.as_deref())?;
+                    created_targets.extend(names.iter().map(|name| parent.join(name)));
+                    Ok(Step::Changes(title))
                 }
+                Intent::Zip { src, output } => {
+                    let several = matches!(src, Source::Item { name, folder: None } if name == CHAIN_OUTPUTS)
+                        || (reads_created.is_some()
+                            && matches!(src, Source::Set { filter, .. } if filter.file_type == Some(FileType::Files)));
+                    self.zip(src, output.as_deref(), several).map(Step::Changes)
+                }
+                Intent::Unzip { src, destination } => self.unzip(src, destination.as_deref(), &created_targets).map(Step::Changes),
+                _ => self.step(&bound, history),
+            };
+            self.chain_input.clear();
+            match result {
+                Err(Stop::NothingToChange(message))
+                    if matches!(
+                        commands.get(index + 1).and_then(Intent::source),
+                        Some(Source::Item { name, folder: None }) if name == CHAIN_OUTPUTS
+                    ) =>
+                {
+                    return problem(format!("{message} {}", missing_outputs(index + 2)));
+                }
+                // An idle step after earlier changes aborts the whole draft.
+                Err(stop @ Stop::NothingToChange(_)) if self.actions.is_empty() => return Err(stop),
+                Err(Stop::NothingToChange(message)) => return problem(message),
+                Err(stop) => return Err(stop),
+                Ok(Step::Finished(_)) => return problem("Every step in a chain must change files."),
+                Ok(Step::Changes(_)) => {}
             }
-            self.chain_input = None;
             if dependent {
-                // This input is a concrete earlier output, never a fresh
-                // directory search. Execution and inverse actions are ordered.
+                // These inputs are concrete earlier outputs. Execution and
+                // inverse actions are ordered.
                 let mut next = Dependencies::default();
                 self.check_dependencies(start, index + 1, &mut next)?;
                 deps.files.extend(next.files);
@@ -1403,23 +1457,26 @@ impl<'a> Planner<'a> {
             if let Some(ends) = &mut self.chain_action_ends {
                 ends.push(start + added.len());
             }
-            previous = match added.last() {
-                Some(Action::CreateFolder { path }) => Some(path.clone()),
-                Some(Action::Rename { path, new_name }) => Some(path.with_file_name(new_name)),
+            // Preserve "move files into it, then zip it" as an archive of
+            // the created container. Other verbs use the exact transfer output.
+            previous_folder = match added.last() {
                 Some(Action::Move { to, .. } | Action::Copy { to, .. }) => {
-                    if to.parent().is_some_and(|p| created_targets.contains(p)) {
-                        to.parent().map(Path::to_path_buf)
-                    } else if added.iter().filter(|a| matches!(a, Action::Move { .. } | Action::Copy { .. })).count() == 1 {
-                        Some(to.clone())
-                    } else {
-                        None
-                    }
+                    to.parent().filter(|parent| created_targets.contains(*parent)).map(Path::to_path_buf)
                 }
-                Some(Action::ConvertImage { output, .. } | Action::Zip { output, .. }) => Some(output.clone()),
-                Some(Action::Unzip { destination, .. }) => Some(destination.clone()),
-                Some(Action::ResizeImage { path, .. }) => Some(path.clone()),
                 _ => None,
             };
+            previous = added
+                .iter()
+                .filter_map(|action| match action {
+                    Action::CreateFolder { path } if matches!(intent, Intent::CreateFolders { .. }) => Some(path.clone()),
+                    Action::Rename { path, new_name } => Some(path.with_file_name(new_name)),
+                    Action::Move { to, .. } | Action::Copy { to, .. } => Some(to.clone()),
+                    Action::ConvertImage { output, .. } | Action::Zip { output, .. } => Some(output.clone()),
+                    Action::Unzip { destination, .. } => Some(destination.clone()),
+                    Action::ResizeImage { path, .. } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
         }
         Ok(format!("Run {} commands", commands.len()))
     }
@@ -1653,29 +1710,40 @@ impl<'a> Planner<'a> {
         Ok(format!("Make {} from {n} {}", file_name(&out), plural(n, "image", "images")))
     }
 
-    fn zip(&mut self, src: &Source, output: Option<&str>) -> Result<String, Stop> {
+    fn zip(&mut self, src: &Source, output: Option<&str>, several: bool) -> Result<String, Stop> {
         let (paths, _) = self.expand_nonempty(src)?;
-        let [p] = paths.as_slice() else {
-            return problem("Name one file or folder to zip. To archive several files, put them in one folder and zip that folder.");
-        };
-        self.check(p)?;
-        if self.roots.is_root(p) {
-            return problem(format!("Zipping all of {} isn't supported; name a folder inside it.", file_name(p)));
+        if paths.len() != 1 && (!several || output.is_some()) {
+            return problem(
+                "Name one file or folder to zip. To archive several files together, put them in one folder and zip that folder.",
+            );
         }
-        let default = format!("{}.zip", file_name(p));
-        let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
-        self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
-        Ok(format!("Zip {} into {}", file_name(p), file_name(&out)))
+        for p in &paths {
+            self.check(p)?;
+            if self.roots.is_root(p) {
+                return problem(format!("Zipping all of {} isn't supported; name a folder inside it.", file_name(p)));
+            }
+            let default = format!("{}.zip", file_name(p));
+            let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
+            self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
+            if paths.len() == 1 {
+                return Ok(format!("Zip {} into {}", file_name(p), file_name(&out)));
+            }
+        }
+        Ok(format!("Zip {} into separate archives", count_label(&paths)))
     }
 
-    fn unzip(&mut self, src: &Source, destination: Option<&str>) -> Result<String, Stop> {
+    fn unzip(&mut self, src: &Source, destination: Option<&str>, chain_folders: &HashSet<PathBuf>) -> Result<String, Stop> {
         let p = self.single(src, "zip", "zip file")?;
         let parent = p.parent().unwrap().to_path_buf();
         let stem = p.file_stem().unwrap();
         let wanted = match destination {
             Some(d) => {
                 let resolved = self.resolve_folder(d, Some(&parent))?;
-                if self.roots.is_root(&resolved) { resolved.join(stem) } else { resolved }
+                if self.roots.is_root(&resolved) || chain_folders.iter().any(|folder| same_path(folder, &resolved)) {
+                    resolved.join(stem)
+                } else {
+                    resolved
+                }
             }
             None => parent.join(stem),
         };

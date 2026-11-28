@@ -281,6 +281,9 @@ test('CLI writes github outputs and note files, and enforces --require-release',
   const outFile = path.join(repo.dir, 'github-output.txt');
   const notesFile = path.join(repo.dir, 'release-notes.md');
   const updaterFile = path.join(repo.dir, 'updater-notes.md');
+  const env = { ...process.env };
+  delete env.GITHUB_EVENT_NAME;
+  delete env.GITHUB_REPOSITORY;
 
   execFileSync(
     process.execPath,
@@ -298,7 +301,7 @@ test('CLI writes github outputs and note files, and enforces --require-release',
       '--notarized',
       'false',
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env },
   );
 
   const ghOut = fs.readFileSync(outFile, 'utf8');
@@ -320,6 +323,7 @@ test('CLI writes github outputs and note files, and enforces --require-release',
     () =>
       execFileSync(process.execPath, [SCRIPT_PATH, '--repo', repo.dir, '--require-release'], {
         stdio: 'pipe',
+        env,
       }),
     /Release required, but skipped/,
   );

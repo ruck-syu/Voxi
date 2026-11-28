@@ -106,14 +106,23 @@ fn model_fallback_previews_a_missing_transfer_item_with_its_original_schedule() 
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_fallback_keeps_clean_rules_and_explicit_item_names() {
+fn model_fallback_keeps_clean_rules_and_preserves_missing_item_errors_on_refusal() {
     let f = Fixture::new();
-    for command in ["create a folder in downloads named test1", "create a folder in downloads named test1 and delete its content"] {
+    for command in [
+        "create a folder in downloads named test1",
+        "create a folder in downloads named test1 and delete its content",
+        "create a folder in downloads named test1 every day",
+    ] {
         let outcome = f.command_with_model(command, Fallback, unexpected_inference);
         assert!(matches!(&outcome, Outcome::Plan { total: 1, model_interpreted: false, .. }), "{outcome:?}");
     }
     for name in [r#""its    content""#, "its-notes", "IT-docs"] {
-        let outcome = f.command_with_model(&format!("move {name} from Downloads to Pictures"), Fallback, unexpected_inference);
+        let calls = Cell::new(0);
+        let outcome = f.command_with_model(&format!("move {name} from Downloads to Pictures"), Fallback, |_| {
+            calls.set(calls.get() + 1);
+            "REFUSE"
+        });
+        assert_eq!(calls.get(), 1);
         assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find")), "{outcome:?}");
     }
     f.write("Downloads/its content");
@@ -137,10 +146,6 @@ fn model_fallback_keeps_explicit_folder_lookups_on_the_rule_path() {
             assert!(f.state.pending.lock().unwrap().is_none());
         }
     }
-    // Unquoted IT is already refused as a pronoun by the parser.
-    let outcome =
-        f.command_with_model("move PDFs from IT to Downloads", Fallback, |_| r#"["plan",[["move","pdfs","Downloads","IT"]],null]"#);
-    assert!(matches!(outcome, Outcome::NotUnderstood { .. }));
     for command in [r#"create a folder named Reports in "The Inbox""#, r#"rename "The Inbox" from Documents to Reports"#] {
         let outcome = f.command_with_model(command, Fallback, unexpected_inference);
         assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find")), "{command}: {outcome:?}");
@@ -156,56 +161,78 @@ fn model_fallback_keeps_explicit_folder_lookups_on_the_rule_path() {
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_fallback_keeps_filters_on_transfer_grammar_misses() {
+fn model_fallback_previews_filtered_transfers_on_grammar_misses() {
     let f = Fixture::new();
-    f.write("Downloads/report.pdf");
-    for command in [
-        "Could PDFs older than 90 days from Downloads be moved to Documents",
-        "Could report.pdf from Downloads be relocated to Documents",
-        "back up PDFs larger than 50 MB from Downloads to Documents",
-        "place files containing invoice from Downloads into Documents",
-        "put unread PDFs from Downloads in the folder inside Documents",
-        r#"stash "report.pdf" from Downloads to the folder inside Documents"#,
-        "file big files from Downloads to the folder inside Documents",
-    ] {
-        let outcome = f.command_with_model(command, Fallback, |_| {
-            if command.contains('"') {
-                r#"["plan",[["rename","~0~","Downloads","Documents"]],null]"#
-            } else {
-                r#"["plan",[["move","pdfs","Downloads","Documents"]],null]"#
-            }
-        });
-        assert!(matches!(outcome, Outcome::NotUnderstood { .. } | Outcome::Problem { .. }), "{command}: {outcome:?}");
-        assert!(f.state.pending.lock().unwrap().is_none());
-    }
-    let command = "Could PDFs from Downloads be relocated to Documents?";
+    let invoice = f.write("Downloads/invoice.pdf");
+    let other = f.write("Downloads/report.pdf");
+    let other_extension = f.write("Downloads/invoice.txt");
+    let command = "Could the invoice PDFs from Downloads be relocated to Documents?";
     assert_eq!(parse::parse_classified(command), Err(parse::ParseFailure::GrammarMiss));
-    let outcome = f.command_with_model(command, Fallback, |_| r#"["plan",[["move","pdfs","Downloads","Documents"]],null]"#);
+    let outcome = f.command_with_model(
+        command,
+        Fallback,
+        |_| r#"["plan",[["move","files","Downloads","Documents",{"name_contains":"invoice","ext":".PDF"}]],null]"#,
+    );
     assert!(matches!(outcome, Outcome::Plan { total: 1, model_interpreted: true, .. }), "{outcome:?}");
+    assert_eq!(f.actions(), [Action::Move { from: invoice.clone(), to: f.home.join("Documents/invoice.pdf") }]);
+    assert!(invoice.exists() && other.exists() && other_extension.exists());
 }
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_fallback_keeps_the_lookup_error_when_the_model_changes_the_source() {
+fn missing_item_fallback_rejects_contradictory_model_schedules() {
     let f = Fixture::new();
-    let outcome = f.command_with_model(MOVE_ITS_CONTENT, Fallback, |_| r#"["plan",[["move","files","Pictures","Downloads"]],null]"#);
-    assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find “its content”")), "{outcome:?}");
+    f.write("Downloads/report.pdf");
+    let outcome = f.command_with_model(
+        &format!("{MOVE_ITS_CONTENT} every week"),
+        Fallback,
+        |_| r#"["plan",[["move","pdfs","Downloads","Pictures"]],["repeat",1,"days",null]]"#,
+    );
+    assert!(matches!(outcome, Outcome::Problem { message } if message == "The model's schedule didn't match your command."));
     assert!(f.state.pending.lock().unwrap().is_none());
 }
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_fallback_refuses_repeating_reinterpretation() {
-    let f = Fixture::new();
-    for command in [format!("{MOVE_ITS_CONTENT} every week"), "move the PDFs somewhere useful every week".into()] {
-        let outcome = f.command_with_model(&command, Fallback, unexpected_inference);
-        assert!(matches!(&outcome, Outcome::Problem { message } if message == RULE_ONLY_REPEAT), "{outcome:?}");
-        assert!(f.state.pending.lock().unwrap().is_none());
+fn approved_model_repeats_reload_replan_and_undo() {
+    for (mode, base, output) in [
+        (Fallback, "Could PDFs from Downloads be relocated to Documents?", r#"["plan",[["move","pdfs","Downloads","Documents"]],null]"#),
+        (Fallback, MOVE_ITS_CONTENT, r#"["plan",[["move","pdfs","Downloads","Pictures"]],["repeat",1,"days","17:00"]]"#),
+        (Legacy, "move PDFs from Downloads to Pictures", r#"["plan",[["move","pdfs","Downloads","Pictures"]],null]"#),
+    ] {
+        let f = Fixture::new();
+        let first = f.write("Downloads/first.pdf");
+        let dest = if base.contains("Documents") { "Documents" } else { "Pictures" };
+        let command = format!("{base} every day at 5 pm");
+        let outcome = f.command_with_model(&command, mode, |_| output);
+        let Outcome::Plan { id, total: 1, model_interpreted: true, scheduled_for: Some(due), repeats: Some(_), .. } = outcome else {
+            panic!("{command}: {outcome:?}");
+        };
+        assert!(first.exists());
+        let result = confirm_input(&f.state, id).unwrap();
+        assert!(matches!(result.status, model::RunStatus::Scheduled), "{result:?}");
+        assert!(first.exists());
+
+        let path = f.home.join("schedules.json");
+        let mut store = scheduler::Store::load(path);
+        let job = &mut store.jobs[0];
+        let rule = job.repeat.as_ref().unwrap();
+        assert_eq!(job.due, due);
+        assert_eq!(rule.approved_source, Some(scheduler::RuleSource::ModelCommand));
+        assert!(matches!(&rule.model_intent, Some(model::Intent::Move { to, .. }) if to == dest));
+        job.due = chrono::Local::now() - chrono::Duration::days(1);
+        *f.state.schedules.lock().unwrap() = store;
+
+        let second = f.write("Downloads/second.pdf");
+        run_due_tasks(&f.state).unwrap();
+        assert!(!first.exists() && !second.exists());
+        assert!(f.home.join(dest).join("first.pdf").exists() && f.home.join(dest).join("second.pdf").exists());
+        assert_eq!(f.state.history.lock().unwrap().entries.len(), 1);
+        let Outcome::Plan { id, is_undo: true, .. } = f.command("undo last") else { panic!("expected an undo preview for {command}") };
+        let undo = confirm_input(&f.state, id).unwrap();
+        assert!(undo.error.is_none(), "{undo:?}");
+        assert!(first.exists() && second.exists());
     }
-    let command = "delet the last file";
-    assert_eq!(parse::parse_classified(command), Err(parse::ParseFailure::GrammarMiss));
-    let outcome = f.command_with_model(&format!("{command} every week"), Fallback, unexpected_inference);
-    assert!(matches!(outcome, Outcome::NotUnderstood { .. }), "{outcome:?}");
 }
 
 #[test]
@@ -234,49 +261,67 @@ fn chain_transfers_only_the_created_folders_contents() {
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_routing_keeps_trash_commands_on_the_rule_path() {
+fn model_chain_transfers_only_the_referenced_folders_contents() {
     let f = Fixture::new();
-    let path = f.write("Downloads/report.pdf");
-    for mode in [Fallback, Legacy] {
-        for command in ["send to the trash all files in Downloads", "move files from Downloads to Trash"] {
-            let outcome = f.command_with_model(command, mode, unexpected_inference);
-            assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("To be safe")), "{command}: {outcome:?}");
-            assert!(f.state.pending.lock().unwrap().is_none());
-        }
-        let outcome = f.command_with_model("send to the trash PDFs in Downloads", mode, unexpected_inference);
-        assert!(matches!(&outcome, Outcome::Plan { total: 1, model_interpreted: false, .. }), "{outcome:?}");
-        assert!(path.exists());
-
-        let outcome = f.command_with_model(r#"move its content from Downloads to "Trash""#, mode, unexpected_inference);
-        assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find")), "{outcome:?}");
-
-        let command = r#"move files from Downloads to the "Trash" folder inside Documents"#;
-        assert_eq!(parse::parse_classified(command), Err(parse::ParseFailure::GrammarMiss));
-        let calls = Cell::new(0);
-        let outcome = f.command_with_model(command, mode, |_| {
-            calls.set(calls.get() + 1);
-            r#"["plan",[["move","files","Downloads","~0~"]],null]"#
-        });
-        assert_eq!(calls.get(), 1);
-        assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Trash commands")), "{outcome:?}");
-        assert!(f.state.pending.lock().unwrap().is_none());
+    f.write("Downloads/unrelated.pdf");
+    let command = "create a folder in Downloads named Inbox and move its content to Pictures";
+    fn model(_: &str) -> &'static str {
+        r#"["plan",[["mkdir","Inbox","Downloads"],["move","files",["ref",0],"Pictures"]],null]"#
     }
+    let outcome = f.command_with_model(command, Legacy, model);
+    assert!(matches!(outcome, Outcome::Plan { total: 1, model_interpreted: true, .. }), "{outcome:?}");
+    assert_eq!(f.actions(), [Action::CreateFolder { path: f.home.join("Downloads/Inbox") }]);
+
+    let file = f.write("Downloads/Inbox/report.pdf");
+    let outcome = f.command_with_model(command, Legacy, model);
+    assert!(matches!(outcome, Outcome::Plan { total: 1, model_interpreted: true, .. }), "{outcome:?}");
+    assert_eq!(f.actions(), [Action::Move { from: file, to: f.home.join("Pictures/report.pdf") }]);
 }
 
 #[test]
 #[cfg(feature = "tiny-model")]
-fn model_routing_refuses_a_nickname_that_resolves_to_trash() {
+fn model_trash_previews_a_filtered_plan_and_obeys_the_planner_guard() {
+    let f = Fixture::new();
+    let path = f.write("Downloads/invoice.pdf");
+    let other = f.write("Downloads/notes.txt");
+    for mode in [Fallback, Legacy] {
+        for command in ["permanently delete everything in Downloads", "upload PDFs to Drive"] {
+            let outcome = f.command_with_model(command, mode, unexpected_inference);
+            assert!(matches!(&outcome, Outcome::Problem { .. } | Outcome::NotUnderstood { .. }), "{command}: {outcome:?}");
+            assert!(f.state.pending.lock().unwrap().is_none());
+        }
+        let command = "The PDFs in Downloads belong in the trash.";
+        assert_eq!(parse::parse_classified(command), Err(parse::ParseFailure::GrammarMiss));
+        let outcome = f.command_with_model(command, mode, |_| r#"["plan",[["trash","files","Downloads"]],null]"#);
+        assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("To be safe")), "{outcome:?}");
+        assert!(f.state.pending.lock().unwrap().is_none());
+    }
+    let command = "The PDFs in Downloads belong in the trash.";
+    let outcome = f.command_with_model(command, Fallback, |_| r#"["plan",[["trash","pdfs","Downloads"]],null]"#);
+    let Outcome::Plan { id, total: 1, model_interpreted: true, .. } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(f.actions(), [Action::Trash { path: path.clone() }]);
+    assert!(path.exists());
+    assert!(confirm_input(&f.state, id).unwrap().undoable);
+    assert!(!path.exists() && other.exists());
+    let Outcome::Plan { id, is_undo: true, .. } = f.command("undo last") else { panic!("expected undo plan") };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(path.exists());
+}
+
+#[test]
+#[cfg(feature = "tiny-model")]
+fn model_routing_accepts_a_nickname_that_resolves_to_a_folder_named_trash() {
     let f = Fixture::new();
     f.write("Downloads/report.pdf");
     let trash = f.home.join("Documents/Trash");
     fs::create_dir(&trash).unwrap();
     let mut roots = f.state.roots.write().unwrap();
-    *roots = roots.clone().with_nicknames(vec![("archive".into(), trash)]);
+    *roots = roots.clone().with_nicknames(vec![("archive".into(), trash.clone())]);
     drop(roots);
     let command = "copy PDFs from Downloads to Archive";
     let outcome = f.command_with_model(command, Legacy, |_| r#"["plan",[["copy","pdfs","Downloads","Archive"]],null]"#);
-    assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Trash commands")), "{outcome:?}");
-    assert!(f.state.pending.lock().unwrap().is_none());
+    assert!(matches!(&outcome, Outcome::Plan { model_interpreted: true, total: 1, .. }), "{outcome:?}");
+    assert!(matches!(&f.actions()[..], [Action::Copy { to, .. }] if to == &trash.join("report.pdf")));
 }
 
 #[test]
@@ -307,7 +352,12 @@ fn legacy_model_routing_still_probes_before_rules_and_does_not_retry_misses() {
     assert!(matches!(outcome, Outcome::Plan { model_interpreted: true, .. }));
     assert_eq!(calls.get(), 1);
     for command in [MOVE_ITS_CONTENT, &format!("{MOVE_ITS_CONTENT} every week")] {
-        let outcome = f.command_with_model(command, Legacy, unexpected_inference);
+        let calls = Cell::new(0);
+        let outcome = f.command_with_model(command, Legacy, |_| {
+            calls.set(calls.get() + 1);
+            "REFUSE"
+        });
+        assert_eq!(calls.get(), 1);
         assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find “its content”")), "{outcome:?}");
     }
 }
@@ -777,25 +827,6 @@ fn ingress_bounds_precede_scheduling_and_never_leave_partial_preview() {
     assert!(f.state.pending.lock().unwrap().is_none());
 }
 #[test]
-#[cfg(feature = "tiny-model")]
-#[ignore = "requires VOXI_TINY_MODEL_DIR pointing to the trained package"]
-fn trained_model_recovers_through_app_and_keeps_schedule_and_scope_boundaries() {
-    let f = Fixture::new();
-    let text = "Create folders \"Xylophone\", \"Quasar\" in Documents";
-    assert!(matches!(f.command(&format!("{text} after 3 hours")), Outcome::NotUnderstood { .. }));
-    assert!(f.state.pending.lock().unwrap().is_none());
-    f.write("Downloads/example.txt");
-    f.list();
-    assert!(!matches!(f.command(text), Outcome::Plan { .. }));
-    assert!(f.state.pending.lock().unwrap().is_none());
-    f.state.result_scope.lock().unwrap().clear();
-    assert!(matches!(f.command(text), Outcome::Plan { total: 2, .. }));
-    assert_eq!(f.actions().len(), 2);
-    assert!(!f.home.join("Documents/Xylophone").exists());
-    assert!(!f.home.join("Documents/Quasar").exists());
-}
-
-#[test]
 fn named_chain_destination_and_filename_list_confirm_and_undo() {
     for text in [
         "create a folder called PDFS in Documents and copy a.pdf from Downloads into PDFS",
@@ -1044,8 +1075,7 @@ fn structured_model_enabled_recurring_commands_use_the_rule_plan() {
     assert!(confirm_input(&f.state, id).unwrap().error.is_none());
     let mut store = scheduler::Store::load(f.home.join("schedules.json"));
     assert_eq!(store.jobs[0].repeat.as_ref().unwrap().model_intent, None);
-    // A later due run re-plans from the command text, not from a stored
-    // typed model plan: the model is not consulted for repeating tasks.
+    // Rule-approved tasks re-plan from the command text on each due run.
     store.jobs[0].due = chrono::Local::now() - chrono::Duration::days(2);
     *f.state.schedules.lock().unwrap() = store;
     run_due_tasks(&f.state).unwrap();
@@ -1143,12 +1173,6 @@ fn pdfs_folder_every_two_days_previews_then_reuses_the_folder_on_later_runs() {
     assert_eq!(f.state.history.lock().unwrap().entries.len(), 2);
 }
 
-/// Recurring folder-and-PDF chains must preview through the rule path.
-/// When the dev model is enabled its cross-check must accept the rule
-/// intent when both paths read the same command; otherwise `plan_input`
-/// refuses with "Repeating tasks need a command Voxi understands without
-/// the model." even though the rule parser understood it. With no model
-/// environment variables the rule path is exercised on its own.
 #[test]
 fn rule_only_recurring_folder_and_pdf_chain_variants_preview() {
     for text in [
@@ -1166,37 +1190,6 @@ fn rule_only_recurring_folder_and_pdf_chain_variants_preview() {
         assert_eq!(*total, 2, "{text}");
         assert!(repeats.is_some(), "{text}");
     }
-}
-
-/// Pure routing decisions, checked without loading any model weights.
-#[cfg(feature = "tiny-model")]
-#[test]
-fn recurring_route_sends_rule_understood_jobs_to_the_rule_path() {
-    // A recurring command the rule parser understood uses the rule path,
-    // whether or not the model also saw a repeat rule. No intent equality
-    // comparison is involved.
-    assert_eq!(recurring_route(true, true, false), Route::Rule);
-    assert_eq!(recurring_route(true, true, true), Route::Rule);
-    assert_eq!(recurring_route(false, true, true), Route::Rule);
-}
-
-#[cfg(feature = "tiny-model")]
-#[test]
-fn recurring_route_refuses_model_only_recurring_jobs() {
-    // Recurring with no rule interpretation is refused, regardless of
-    // which path detected the repeat rule.
-    assert_eq!(recurring_route(false, false, true), Route::Refuse);
-    assert_eq!(recurring_route(true, false, false), Route::Refuse);
-    assert_eq!(recurring_route(true, false, true), Route::Refuse);
-}
-
-#[cfg(feature = "tiny-model")]
-#[test]
-fn recurring_route_leaves_non_recurring_planning_unchanged() {
-    // Non-recurring commands still take the model plan; the caller keeps
-    // applying the schedule cross-check to it.
-    assert_eq!(recurring_route(false, false, false), Route::Model);
-    assert_eq!(recurring_route(false, true, false), Route::Model);
 }
 
 #[test]
@@ -1632,10 +1625,7 @@ fn repeating_task_replans_each_run_and_keeps_going() {
     let outcome = f.command("rename a.pdf on desktop to \"Daily\"");
     assert!(matches!(outcome, Outcome::Plan { scheduled_for: None, .. }), "{outcome:?}");
 }
-/// Jobs saved before recurring tasks became rule-only still carry a
-/// `model_intent`. Such a plan was never previewed at run time, so it must
-/// never be replayed unattended: re-plan from the rule text, or skip with
-/// the usual notice when the rule parser can't read it.
+/// A job approved as a command always re-plans from that command.
 #[test]
 fn stored_recurring_model_intent_is_never_replayed_unattended() {
     let f = Fixture::new();

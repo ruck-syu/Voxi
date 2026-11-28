@@ -1,4 +1,4 @@
-//! Loading the optional native model, shared by the dev-only fallbacks.
+//! Loading the optional local plan model from `VOXI_PLAN_MODEL_DIR`.
 use std::ffi::OsString;
 use std::fmt::Display;
 

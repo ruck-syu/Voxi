@@ -29,9 +29,9 @@ fn schedule_cross_check_matches_the_scheduler_and_named_weekdays() {
         w
     });
     assert!(!model_schedule_ok(&wrong, chosen.as_ref(), text));
-    // A schedule only in the plan, or only in the text, is rejected.
+    // A model may leave the schedule to the scheduler.
     assert!(!model_schedule_ok(&chosen, None, "move PDFs from Downloads to Archive"));
-    assert!(!model_schedule_ok(&None, chosen.as_ref(), text));
+    assert!(model_schedule_ok(&None, chosen.as_ref(), text));
 
     let monday_text = "move PDFs to Archive every monday at 9:00";
     let (_, monday) = scheduler::extract_schedule(monday_text, now).unwrap();

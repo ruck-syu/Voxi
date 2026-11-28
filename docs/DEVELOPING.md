@@ -45,16 +45,14 @@ Developers can turn local wrong-result reports into parser test candidates with
 `scripts/feedback-to-corpus.mjs`, which also flags reports that parsed but
 failed in planning.
 
-## Experimental local plan model (`dev:model`)
+## Local plan model
 
-The released product is **rule-only**. Release builds are compiled with
-`--no-default-features`, so no model runtime or weights can enter a published
-app regardless of the environment. This path exists only as an experimental
-development opt-in via the `tiny-model` Cargo feature together with the
-`VOXI_PLAN_MODEL_DIR` or `VOXI_TINY_MODEL_DIR` environment variables; neither
-weights nor model accuracy are release requirements. With those variables unset,
-the feature-enabled build produces the same public outcomes as the rule-only
-build.
+Default and release builds include the native runtime. Model files stay outside
+the app bundle and Git. Download the optional package in Settings and use the
+local model toggle to control fallback. Voxi downloads from GitHub Releases
+(`VOXI_PLAN_MODEL_URL` overrides the HTTPS base URL) and verifies each file
+against a pinned SHA-256 hash before installing it. The loader checks the hashes
+again and runs inference locally on a worker.
 
 To launch the native development app with the trained structured-plan v4c model:
 
@@ -62,22 +60,22 @@ To launch the native development app with the trained structured-plan v4c model:
 cd app && npm run dev:model
 ```
 
-This opt-in build uses the local exported package at
+The development command uses the local exported package at
 `~/.local/share/voxi/experiments/plan-model-v4c-2026-11-17/native-model`; set
-`VOXI_PLAN_MODEL_DIR` to use a different location for the same verified package.
-The loader checks all three file hashes. Weights stay outside Git. Inference
-runs locally on a worker.
+`VOXI_PLAN_MODEL_DIR` to point to a different copy of the same verified package.
+A nonempty value takes precedence over the downloaded package.
 
 Routing and safety rules:
 
-- The default `VOXI_MODEL_ROUTING=fallback` tries the rules first. Eligible
-  grammar misses and missing, unquoted transfer items that read like references
-  can go to the model for a one-off plan.
+- Default routing is built-in rules → signed vocabulary packs → saved shortcuts
+  → local `plan_model`. The model can also recover a built-in transfer plan when
+  the source item lookup fails. If inference fails or declines, Voxi shows the
+  original lookup error.
 - Set `VOXI_MODEL_ROUTING=legacy` to try the model before eligible rules (`0`,
   `false`, and `off` also select legacy mode).
 - Hard refusals, shortcuts, and active result lists keep their existing paths.
-- Trash commands and repeating tasks require a rule interpretation in both
-  modes.
+- Model plans for Trash follow the planner's safety checks. Repeating tasks use
+  the schedule found in the command by Voxi's scheduler.
 - All model plans go through path validation and confirmation, and their
   previews show a notice above the steps.
 
@@ -89,7 +87,7 @@ package:
 
 ```bash
 cd app/src-tauri
-VOXI_PLAN_MODEL_DIR="$HOME/.local/share/voxi/experiments/plan-model-v4c-2026-11-17/native-model" VOXI_PLAN_AUDIT_OUT=/tmp/voxi-native-plan-audit.jsonl cargo test --locked --lib --features tiny-model structured_model_ -- --ignored --nocapture --test-threads=1
+VOXI_PLAN_MODEL_DIR="$HOME/.local/share/voxi/experiments/plan-model-v4c-2026-11-17/native-model" VOXI_PLAN_AUDIT_OUT=/tmp/voxi-native-plan-audit.jsonl rustup run stable cargo test --locked --lib structured_model_ -- --ignored --nocapture --test-threads=1
 ```
 
 ## Website

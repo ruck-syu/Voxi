@@ -9,7 +9,6 @@ mod fsx;
 mod history;
 mod learn;
 mod model;
-#[cfg(feature = "tiny-model")]
 mod model_slot;
 mod operation_journal;
 #[cfg(target_os = "macos")]
@@ -17,7 +16,6 @@ mod outside_click;
 mod parse;
 mod pdf;
 mod plan;
-#[cfg(feature = "tiny-model")]
 mod plan_model;
 mod presentation;
 mod scheduler;
@@ -179,6 +177,10 @@ struct AppState {
 }
 
 impl AppState {
+    fn data_dir(&self) -> &std::path::Path {
+        self.settings_path.parent().expect("settings path is inside the app data directory")
+    }
+
     fn ensure_settings_writable(&self) -> Result<(), String> {
         if let Some(reason) = &self.settings_blocked {
             diagnostics::emit(Event::new(Code::StoreSave, Stage::Failed).store(diagnostics::Store::Settings));
@@ -582,8 +584,32 @@ fn result_scope(state: State<AppState>) -> Option<scope::Summary> {
     checked_state!(state.result_scope.lock(), None).summary()
 }
 
+#[tauri::command]
+fn local_model_status(state: State<AppState>) -> plan_model::LocalModelStatus {
+    plan_model::status(state.data_dir())
+}
+
+#[derive(Clone, serde::Serialize)]
+struct LocalModelProgress<'a> {
+    file: &'a str,
+    done: u64,
+    total: u64,
+}
+
+#[tauri::command(async)]
+async fn download_local_model(app: AppHandle, state: State<'_, AppState>) -> Result<plan_model::LocalModelStatus, String> {
+    plan_model::download(state.data_dir(), |file, done, total| {
+        let _ = app.emit("local-model-progress", LocalModelProgress { file, done, total });
+    })
+    .await
+}
+
+#[tauri::command(async)]
+fn remove_local_model(state: State<'_, AppState>) -> Result<plan_model::LocalModelStatus, String> {
+    plan_model::remove(state.data_dir())
+}
+
 /// A weekday named in the command ("every Monday"), ignoring surrounding words.
-#[cfg(feature = "tiny-model")]
 fn named_weekday(text: &str) -> Option<chrono::Weekday> {
     use chrono::Weekday;
     text.split(|c: char| !c.is_alphabetic()).find_map(|word| match word.to_ascii_lowercase().as_str() {
@@ -602,7 +628,6 @@ fn named_weekday(text: &str) -> Option<chrono::Weekday> {
 /// own words, with the same instant and repeat shape. `found` is that single
 /// scheduler reading, computed once by the caller. A named weekday must be
 /// the day the model's schedule lands on.
-#[cfg(feature = "tiny-model")]
 fn model_schedule_ok(model: &Option<scheduler::When>, found: Option<&scheduler::When>, text: &str) -> bool {
     use chrono::Datelike;
     let Some(chosen) = model else { return true };
@@ -631,7 +656,6 @@ fn model_schedule_ok(model: &Option<scheduler::When>, found: Option<&scheduler::
     true
 }
 
-#[cfg(feature = "tiny-model")]
 fn use_rule_schedule(
     mut value: plan_model::Interpreted,
     found: Option<&scheduler::When>,
@@ -647,11 +671,9 @@ fn use_rule_schedule(
     Ok(value)
 }
 
-#[cfg(feature = "tiny-model")]
 type InterpretPlan<'a> =
     dyn Fn(&str, &search::Control, chrono::DateTime<chrono::Local>) -> Result<Option<plan_model::Interpreted>, String> + 'a;
 
-#[cfg(feature = "tiny-model")]
 struct ModelRouting<'a> {
     enabled: bool,
     mode: plan_model::RoutingMode,
@@ -730,6 +752,10 @@ fn plan_input_with_control(
     undo_entry_id: Option<u64>,
     control: &search::Control,
 ) -> Outcome {
+    let local_model_enabled =
+        checked_state!(state.settings.lock(), Outcome::Problem { message: "Settings unavailable. Restart Voxi.".into() })
+            .local_model_enabled;
+    let model_dir = plan_model::resolved_dir(state.data_dir()).map(|(dir, _)| dir);
     plan_input_routed(
         state,
         text,
@@ -737,11 +763,13 @@ fn plan_input_with_control(
         request_id,
         undo_entry_id,
         control,
-        #[cfg(feature = "tiny-model")]
         ModelRouting {
-            enabled: plan_model::enabled(),
+            enabled: local_model_enabled && model_dir.is_some(),
             mode: plan_model::RoutingMode::active(),
-            interpret: &|text, control, now| plan_model::interpret_at(text, || control.is_cancelled(), now),
+            interpret: &|text, control, now| {
+                let dir = model_dir.as_deref().expect("model routing requires a resolved directory");
+                plan_model::interpret_at(text, dir, || control.is_cancelled(), now)
+            },
         },
     )
 }
@@ -753,7 +781,7 @@ fn plan_input_routed(
     request_id: u64,
     undo_entry_id: Option<u64>,
     control: &search::Control,
-    #[cfg(feature = "tiny-model")] model: ModelRouting<'_>,
+    model: ModelRouting<'_>,
 ) -> Outcome {
     let text = if undo_entry_id.is_some() { "undo last".into() } else { text };
     if parse::check_length(&text).is_err() {
@@ -793,21 +821,20 @@ fn plan_input_routed(
     let rule_schedule = schedule_of(state, &text, now, &raw_schedule);
     // The schedule the rule reading settled on (a folder named "Daily" is a
     // destination, not a repeat), so model checks agree with it.
-    #[cfg(feature = "tiny-model")]
     let rule_when = rule_schedule.as_ref().ok().and_then(|(_, when)| when.clone());
-    #[cfg(feature = "tiny-model")]
     let found = rule_when.as_ref();
     let rule_base = rule_schedule.as_ref().ok().map(|(base, _)| base.clone());
     let probe = rule_base.as_deref().unwrap_or(&text);
     let parsed = parse::parse_resolved(probe);
     let classified = parsed.as_ref().map(|(intent, _)| intent).map_err(|failure| *failure);
     let expanded_command = parsed.as_ref().ok().and_then(|(_, expansion)| expansion.as_ref());
-    #[cfg(feature = "tiny-model")]
     let rule_intent = classified.ok();
 
-    // A saved shortcut wins over both the rule parser and the model. Resolve
-    // it up front, exact phrase and near miss, before any model inference.
-    let shortcut = if undo_entry_id.is_some() {
+    let model_fallback = model.mode == plan_model::RoutingMode::Fallback;
+    // In fallback mode, a parsed command takes precedence over saved shortcuts.
+    // Saved phrases can use wording the parser cannot run as a command.
+    // Resolve exact phrases and near misses before any model inference.
+    let shortcut = if undo_entry_id.is_some() || (model_fallback && classified.is_ok()) {
         None
     } else {
         let settings =
@@ -824,11 +851,7 @@ fn plan_input_routed(
     {
         return Outcome::Problem { message };
     }
-    #[cfg(feature = "tiny-model")]
     let can_ask_model = model.enabled && previous_scope.is_none() && shortcut.is_none();
-    #[cfg(feature = "tiny-model")]
-    let model_fallback = model.mode == plan_model::RoutingMode::Fallback;
-    #[cfg(feature = "tiny-model")]
     let interpreted = {
         let grammar_miss = matches!(classified, Err(parse::ParseFailure::GrammarMiss));
         if can_ask_model && (!model_fallback || grammar_miss) && plan_model::eligible(classified) {
@@ -843,13 +866,6 @@ fn plan_input_routed(
             None
         }
     };
-    #[cfg(not(feature = "tiny-model"))]
-    let interpreted: Option<RuleInterpretation> = None;
-    #[cfg(not(feature = "tiny-model"))]
-    struct RuleInterpretation {
-        intent: model::Intent,
-        when: Option<scheduler::When>,
-    }
     let used_model = interpreted.is_some();
     let (model_intent, text, when) = match interpreted {
         Some(value) => (Some(value.intent), original_text.clone(), value.when),
@@ -864,7 +880,6 @@ fn plan_input_routed(
             checked_state!(state.settings.lock(), Outcome::Problem { message: "Voxi state is unavailable. Restart the app.".into() });
         scheduler::nickname_pairs(&settings)
     };
-    // A saved shortcut ("run my usuals") wins over the built-in commands.
     enum Work {
         Shortcut(String, Vec<(String, model::Intent)>),
         Command(Box<model::Intent>),
@@ -949,9 +964,8 @@ fn plan_input_routed(
             Work::UndoEntry(id) => history.undoable(*id).map_err(Stop::Problem).and_then(|entry| plan::plan_undo(entry, &roots)),
         }
     };
-    #[cfg(feature = "tiny-model")]
     let (planned, when, used_model) = 'fallback: {
-        if !can_ask_model || !model_fallback || used_model {
+        if !can_ask_model || !model_fallback || used_model || expanded_command.is_some() {
             break 'fallback (planned, when, used_model);
         }
         if !matches!(&planned, Err(Stop::MissingTransferItem { name, .. }) if !name.is_empty()) {
@@ -960,11 +974,15 @@ fn plan_input_routed(
         if control.is_cancelled() {
             return Outcome::Problem { message: "Search cancelled.".into() };
         }
-        let value = match (model.interpret)(&original_text, control, now)
-            .and_then(|value| value.map(|value| use_rule_schedule(value, found, &original_text)).transpose())
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => break 'fallback (planned, when, used_model),
+        let interpreted = (model.interpret)(&original_text, control, now);
+        if control.is_cancelled() {
+            return Outcome::Problem { message: "Search cancelled.".into() };
+        }
+        let Ok(Some(value)) = interpreted else {
+            break 'fallback (planned, when, used_model);
+        };
+        let value = match use_rule_schedule(value, found, &original_text) {
+            Ok(value) => value,
             Err(message) => return Outcome::Problem { message },
         };
         let history =
@@ -2178,10 +2196,9 @@ pub fn run() {
                 selection_notice: Mutex::new(None),
             };
             app.manage(state);
-            #[cfg(feature = "tiny-model")]
-            if plan_model::enabled() {
+            if settings.local_model_enabled && let Some((_, source)) = plan_model::resolved_dir(&data_dir) {
                 eprintln!(
-                    "Voxi: structured model enabled ({}, routing: {})",
+                    "Voxi: local plan model available ({}, source: {source}, routing: {})",
                     voxi_tiny_native::PLAN_PACKAGE_ID,
                     plan_model::RoutingMode::active().as_str()
                 );
@@ -2279,7 +2296,7 @@ pub fn run() {
             apply_glass(&handle);
             if !settings.onboarded {
                 show_window(&handle, "welcome");
-            } else if cfg!(feature = "tiny-model") && cfg!(debug_assertions) {
+            } else if std::env::var_os("VOXI_PLAN_MODEL_DIR").is_some_and(|dir| !dir.is_empty()) && cfg!(debug_assertions) {
                 show_window(&handle, "command");
             }
             Ok(())
@@ -2287,6 +2304,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             updater_failed,
             refresh_vocabulary,
+            local_model_status,
+            download_local_model,
+            remove_local_model,
             plan_command,
             scheduled_tasks,
             scheduler_notice,

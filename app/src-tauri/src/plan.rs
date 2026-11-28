@@ -25,18 +25,8 @@ mod model_audit;
 /// Why planning stopped early.
 #[derive(Debug)]
 pub enum Stop {
-    Ambiguous {
-        name: String,
-        candidates: Vec<PathBuf>,
-        reason: AmbiguityReason,
-        note: Option<String>,
-        remember_folder: bool,
-    },
-    MissingTransferItem {
-        #[cfg_attr(not(feature = "tiny-model"), expect(dead_code))]
-        name: String,
-        message: String,
-    },
+    Ambiguous { name: String, candidates: Vec<PathBuf>, reason: AmbiguityReason, note: Option<String>, remember_folder: bool },
+    MissingTransferItem { name: String, message: String },
     SearchIncomplete(String),
     NothingToChange(String),
     Problem(String),

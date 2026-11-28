@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(feature = "tiny-model")]
 use plan_model::RoutingMode::{Fallback, Legacy};
 use std::{cell::Cell, fs};
 struct Fixture {
@@ -44,7 +43,6 @@ impl Fixture {
         self.request.set(self.request.get() + 1);
         plan_input(&self.state, text.into(), HashMap::new(), self.request.get())
     }
-    #[cfg(feature = "tiny-model")]
     fn command_with_model(&self, text: &str, mode: plan_model::RoutingMode, wire: impl Fn(&str) -> &'static str) -> Outcome {
         self.request.set(self.request.get() + 1);
         plan_input_routed(
@@ -68,16 +66,13 @@ impl Fixture {
     }
 }
 
-#[cfg(feature = "tiny-model")]
 const MOVE_ITS_CONTENT: &str = "move its content from Downloads to Pictures";
 
-#[cfg(feature = "tiny-model")]
 fn unexpected_inference(text: &str) -> &'static str {
     panic!("Unexpected model call for {text:?}");
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_fallback_previews_a_missing_transfer_item_with_its_original_schedule() {
     let f = Fixture::new();
     let file = f.write("Downloads/report.pdf");
@@ -105,7 +100,6 @@ fn model_fallback_previews_a_missing_transfer_item_with_its_original_schedule() 
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_fallback_keeps_clean_rules_and_preserves_missing_item_errors_on_refusal() {
     let f = Fixture::new();
     for command in [
@@ -131,7 +125,6 @@ fn model_fallback_keeps_clean_rules_and_preserves_missing_item_errors_on_refusal
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_fallback_keeps_explicit_folder_lookups_on_the_rule_path() {
     let f = Fixture::new();
     f.write("Downloads/unrelated.pdf");
@@ -160,7 +153,6 @@ fn model_fallback_keeps_explicit_folder_lookups_on_the_rule_path() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_fallback_previews_filtered_transfers_on_grammar_misses() {
     let f = Fixture::new();
     let invoice = f.write("Downloads/invoice.pdf");
@@ -179,7 +171,91 @@ fn model_fallback_previews_filtered_transfers_on_grammar_misses() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
+fn disabled_local_model_skips_fallback_with_a_package_on_disk() {
+    let f = Fixture::new();
+    for file in voxi_tiny_native::PLAN_FILES {
+        f.write(&format!("models/{}/{file}", voxi_tiny_native::PLAN_PACKAGE_ID));
+    }
+    assert!(plan_model::status(f.state.data_dir()).installed);
+    let command = "Could the invoice PDFs from Downloads be relocated to Documents?";
+    assert!(matches!(f.command(command), Outcome::Problem { .. }));
+    f.state.settings.lock().unwrap().local_model_enabled = false;
+    assert!(matches!(f.command(command), Outcome::NotUnderstood { text } if text == command));
+}
+
+#[test]
+fn fallback_uses_builtins_then_vocabulary_then_shortcuts_before_model() {
+    const PACK: &str = r#"{
+        "schema":1,"version":1,"minAppVersion":"0.0.0","rules":[{
+            "id":"relay","intent":"copy","pattern":"^relay (.+) toward (.+)$","replace":"copy $1 to $2",
+            "examples":[{"input":"relay report.pdf toward Desktop","expect":"copy report.pdf to Desktop"}]
+        }]
+    }"#;
+    let f = Fixture::new();
+    let report = f.write("Downloads/report.pdf");
+    for phrase in ["copy report.pdf to Desktop", "relay report.pdf toward Desktop", "run usuals"] {
+        f.state
+            .settings
+            .lock()
+            .unwrap()
+            .shortcuts
+            .push(settings::Shortcut { phrase: phrase.into(), commands: vec!["move report.pdf to Pictures".into()] });
+    }
+    vocab::with_test_pack(PACK, || {
+        for command in ["copy report.pdf to Desktop", "relay report.pdf toward Desktop", "run usuals"] {
+            let outcome = f.command_with_model(command, Fallback, unexpected_inference);
+            assert!(matches!(outcome, Outcome::Plan { model_interpreted: false, .. }), "{outcome:?}");
+            let action = if command == "run usuals" {
+                Action::Move { from: report.clone(), to: f.home.join("Pictures/report.pdf") }
+            } else {
+                Action::Copy { from: report.clone(), to: f.home.join("Desktop/report.pdf") }
+            };
+            assert_eq!(f.actions(), [action]);
+        }
+        let outcome = f.command_with_model("relay absent.pdf toward Desktop", Fallback, unexpected_inference);
+        assert!(matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find")), "{outcome:?}");
+    });
+}
+
+#[test]
+fn missing_item_fallback_preserves_the_lookup_error_when_inference_fails() {
+    let f = Fixture::new();
+    let command = "move \"résumé-缺少.pdf\" from Downloads to Pictures";
+    let calls = Cell::new(0);
+    let outcome = f.command_with_model(command, Fallback, |_| {
+        calls.set(calls.get() + 1);
+        "invalid JSON"
+    });
+    assert_eq!(calls.get(), 1);
+    assert!(
+        matches!(&outcome, Outcome::Problem { message } if message.starts_with("Couldn't find") && message.contains("résumé-缺少.pdf")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn missing_item_fallback_reports_cancellation_during_inference() {
+    let f = Fixture::new();
+    let outcome = plan_input_routed(
+        &f.state,
+        MOVE_ITS_CONTENT.into(),
+        HashMap::new(),
+        1,
+        None,
+        &search::Control::default(),
+        ModelRouting {
+            enabled: true,
+            mode: Fallback,
+            interpret: &|_, control, _| {
+                control.cancel();
+                Err("model error".into())
+            },
+        },
+    );
+    assert!(matches!(outcome, Outcome::Problem { message } if message == "Search cancelled."));
+}
+
+#[test]
 fn missing_item_fallback_rejects_contradictory_model_schedules() {
     let f = Fixture::new();
     f.write("Downloads/report.pdf");
@@ -193,7 +269,6 @@ fn missing_item_fallback_rejects_contradictory_model_schedules() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn approved_model_repeats_reload_replan_and_undo() {
     for (mode, base, output) in [
         (Fallback, "Could PDFs from Downloads be relocated to Documents?", r#"["plan",[["move","pdfs","Downloads","Documents"]],null]"#),
@@ -260,7 +335,6 @@ fn chain_transfers_only_the_created_folders_contents() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_chain_transfers_only_the_referenced_folders_contents() {
     let f = Fixture::new();
     f.write("Downloads/unrelated.pdf");
@@ -279,7 +353,6 @@ fn model_chain_transfers_only_the_referenced_folders_contents() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_trash_previews_a_filtered_plan_and_obeys_the_planner_guard() {
     let f = Fixture::new();
     let path = f.write("Downloads/invoice.pdf");
@@ -309,7 +382,6 @@ fn model_trash_previews_a_filtered_plan_and_obeys_the_planner_guard() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_routing_accepts_a_nickname_that_resolves_to_a_folder_named_trash() {
     let f = Fixture::new();
     f.write("Downloads/report.pdf");
@@ -325,7 +397,6 @@ fn model_routing_accepts_a_nickname_that_resolves_to_a_folder_named_trash() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn model_routing_allows_a_root_under_a_bin_directory() {
     let f = Fixture::new();
     f.write("Downloads/report.pdf");
@@ -339,7 +410,6 @@ fn model_routing_allows_a_root_under_a_bin_directory() {
 }
 
 #[test]
-#[cfg(feature = "tiny-model")]
 fn legacy_model_routing_still_probes_before_rules_and_does_not_retry_misses() {
     let f = Fixture::new();
     let clean = "create a folder in downloads named test1";
@@ -630,103 +700,6 @@ fn scheduler_leaves_due_job_pending_until_recovery_reviewed() {
     run_due_tasks_inner(&f.state).unwrap();
     assert_eq!(f.state.schedules.lock().unwrap().jobs[0].series, scheduler::SeriesState::Completed);
     assert!(output.exists());
-}
-
-#[test]
-fn register_equivalence_binary() {
-    let binary = std::env::current_exe().unwrap();
-    let variant = if cfg!(feature = "tiny-model") { "tiny-model" } else { "default" };
-    // Must match profile_dir in tests/rule_only_equivalence.rs: the shared
-    // profile folder above deps/ or build/<pkg>/<hash>/out/.
-    let profile = binary
-        .ancestors()
-        .skip(1)
-        .find(|dir| matches!(dir.file_name().and_then(|n| n.to_str()), Some("deps" | "build")))
-        .and_then(std::path::Path::parent)
-        .unwrap_or_else(|| binary.parent().unwrap());
-    fs::write(profile.join(format!("voxi-equivalence-{variant}.json")), serde_json::to_vec(&binary).unwrap()).unwrap();
-}
-
-/// Invoked in separate binaries by the cross-feature integration test.
-#[test]
-fn rule_only_probe() {
-    let Ok(base) = std::env::var("VOXI_EQUIVALENCE_HOME") else { return };
-    let home = fsx::canonical(std::path::Path::new(&base));
-    for folder in ["Downloads", "Desktop", "Documents", "Pictures"] {
-        fs::create_dir_all(home.join(folder)).unwrap();
-    }
-    for path in ["Downloads/a.pdf", "Downloads/one/same.txt", "Downloads/two/same.txt"] {
-        let path = home.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fixture").unwrap();
-    }
-    let state = AppState {
-        roots: RwLock::new(Roots::new(&home, None, &[])),
-        history: Mutex::new(History::load(home.join("history.json"))),
-        pending: Mutex::new(None),
-        settings: Mutex::new(Settings::default()),
-        settings_blocked: None,
-        settings_path: home.join("settings.json"),
-        reports_path: home.join("reports.jsonl"),
-        next_plan: AtomicU64::new(1),
-        active_search: Mutex::new(None),
-        presentation: Mutex::new(Default::default()),
-        result_scope: Mutex::new(Default::default()),
-        schedules: Mutex::new(scheduler::Store::load(home.join("schedules.json"))),
-        execution: Mutex::new(()),
-        active_runs: Mutex::new(HashMap::new()),
-        selection_notice: Mutex::new(None),
-    };
-    let oversized = "x".repeat(parse::MAX_COMMAND_BYTES + 1);
-    let mut outcomes = Vec::new();
-    for text in [
-        "delete everything on my computer",
-        "",
-        "!!!",
-        "launch the moon",
-        &oversized,
-        "move a.pdf from Downloads to Documents in 5 minutes",
-        "delete same.txt",
-        "list PDFs in Downloads",
-        "delete the first file",
-    ] {
-        outcomes.push(serde_json::to_value(plan_input(&state, text.into(), HashMap::new(), 1)).unwrap());
-    }
-    let actions = vec![
-        Action::CreateFolder { path: home.join("Documents/created") },
-        Action::Move { from: home.join("Downloads/missing"), to: home.join("Documents/missing") },
-    ];
-    outcomes.push(
-        serde_json::to_value(execute_pending(
-            &state,
-            Pending {
-                id: 1,
-                command: "partial failure".into(),
-                actions,
-                preview: PreviewSource::default(),
-                inputs: Vec::new(),
-                undo_of: None,
-                context: None,
-                scheduled: None,
-                stop_requested: false,
-            },
-            &|| false,
-        ))
-        .unwrap(),
-    );
-    let effects = serde_json::json!({
-        "source": fs::read(home.join("Downloads/a.pdf")).unwrap(),
-        "destinationExists": home.join("Documents/a.pdf").exists(),
-        "createdExists": home.join("Documents/created").exists(),
-        "missingExists": home.join("Documents/missing").exists(),
-        "history": state.history.lock().unwrap().entries,
-        "journal": serde_json::from_slice::<serde_json::Value>(&fs::read(home.join("operation-journal.json")).unwrap()).unwrap()
-    });
-    let identity = serde_json::to_value(fsx::FileIdentity::read(&home.join("Documents/created")).unwrap()).unwrap();
-    assert_eq!(effects.pointer("/history/0/state/undoable/0/identities/0/root"), Some(&identity));
-    assert_eq!(effects.pointer("/journal/data/state/finished/entry/state/undoable/0/identities/0/root"), Some(&identity));
-    outcomes.push(effects);
-    fs::write(home.join("outcomes.json"), serde_json::to_vec_pretty(&outcomes).unwrap()).unwrap();
 }
 
 #[test]
@@ -1060,7 +1033,6 @@ fn scheduled_move_is_deferred_persisted_and_undoable() {
     assert!(matches!(f.command("undo last"), Outcome::Plan { is_undo: true, .. }));
 }
 #[test]
-#[cfg(feature = "tiny-model")]
 #[ignore = "requires VOXI_PLAN_MODEL_DIR pointing to native v4c weights"]
 fn structured_model_enabled_recurring_commands_use_the_rule_plan() {
     let f = Fixture::new();

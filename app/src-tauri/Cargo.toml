@@ -14,12 +14,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
-[features]
-tiny-model = ["dep:voxi-tiny-native"]
-
 [dependencies]
 libc = "=0.2.191"
-voxi-tiny-native = { path = "../../crates/voxi-tiny-native", optional = true }
+voxi-tiny-native = { path = "../../crates/voxi-tiny-native" }
 tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"

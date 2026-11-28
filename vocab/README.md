@@ -26,10 +26,10 @@ minisign -S -s ~/.voxi-keys/vocab.key \
   -t "Voxi vocabulary schema=$schema version=$version" -m vocab/vocab.json
 minisign -V -p vocab/vocab.pub -m vocab/vocab.json
 (cd app && npm ci && npm run build)
-(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR rustup run stable cargo test --locked --lib vocab::tests)
-(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR rustup run stable cargo test --locked --lib plan::tests::messy::vocab_)
-(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR rustup run stable cargo test --locked --lib parse::corpus_tests::corpus_commands_build_the_intended_intent)
-(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR rustup run stable cargo test --locked --lib messy_mac_plans_every_accepted_corpus_command)
+(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib vocab::tests)
+(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib plan::tests::messy::vocab_)
+(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib parse::corpus_tests::corpus_commands_build_the_intended_intent)
+(cd app/src-tauri && env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib messy_mac_plans_every_accepted_corpus_command)
 ```
 
 New shortcuts save the built-in expansion they were validated with. If an older repeating task saved alias text, review it and save it again to capture the intended expansion.

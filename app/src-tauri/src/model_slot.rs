@@ -1,24 +1,30 @@
-//! Loading the optional local plan model from `VOXI_PLAN_MODEL_DIR`.
-use std::ffi::OsString;
+//! Loading and caching the optional local plan model.
 use std::fmt::Display;
+use std::path::{Path, PathBuf};
 
-/// Reuse a loaded value, but retry the loader after a failure instead of
-/// caching the error. Once loaded, the value is kept for later calls.
-pub fn get_or_load<T>(slot: &mut Option<T>, load: impl FnOnce() -> Result<T, String>) -> Result<&mut T, String> {
-    if slot.is_none() {
-        *slot = Some(load()?);
+/// Reuse a successful load only for the same directory. Failed loads can be retried.
+pub fn get_or_load<'a, T>(
+    slot: &'a mut Option<(PathBuf, T)>,
+    dir: &Path,
+    load: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<&'a mut T, String> {
+    if slot.as_ref().is_some_and(|(cached, _)| cached != dir) {
+        *slot = None;
     }
-    Ok(slot.as_mut().expect("slot was just filled"))
+    if slot.is_none() {
+        *slot = Some((dir.to_owned(), load(dir)?));
+    }
+    Ok(&mut slot.as_mut().expect("slot was just filled").1)
 }
 
-/// Loads a model package from the folder named by `var`, logging the outcome.
-pub fn load_from_env<T, E: Display>(
-    var: &str,
+/// Loads a model package from a resolved directory, logging the outcome.
+pub fn load_from_dir<T, E: Display>(
+    dir: &Path,
     label: &str,
     package_id: &str,
-    load: impl FnOnce(OsString) -> Result<T, E>,
+    load: impl FnOnce(&Path) -> Result<T, E>,
 ) -> Result<T, String> {
-    let loaded = std::env::var_os(var).ok_or_else(|| format!("{var} is not set")).and_then(|dir| load(dir).map_err(|e| e.to_string()));
+    let loaded = load(dir).map_err(|e| e.to_string());
     match &loaded {
         Ok(_) => eprintln!("Voxi: loaded {package_id}"),
         Err(error) => eprintln!("Voxi: {label} unavailable: {error}"),
@@ -32,25 +38,31 @@ mod tests {
 
     #[test]
     fn a_failed_load_is_retried_and_a_success_is_cached() {
-        let mut slot: Option<u32> = None;
+        let mut slot = None;
+        let dir = Path::new("model");
         let attempts = std::cell::Cell::new(0);
-        let load = || {
+        let load = |_: &Path| {
             attempts.set(attempts.get() + 1);
             if attempts.get() < 3 { Err("unavailable".to_string()) } else { Ok(7) }
         };
-        assert_eq!(get_or_load(&mut slot, load).err(), Some("unavailable".to_string()));
+        assert_eq!(get_or_load(&mut slot, dir, load).err(), Some("unavailable".to_string()));
         assert!(slot.is_none());
-        assert_eq!(get_or_load(&mut slot, load).err(), Some("unavailable".to_string()));
+        assert_eq!(get_or_load(&mut slot, dir, load).err(), Some("unavailable".to_string()));
         assert!(slot.is_none());
-        assert_eq!(*get_or_load(&mut slot, load).unwrap(), 7);
+        assert_eq!(*get_or_load(&mut slot, dir, load).unwrap(), 7);
         assert_eq!(attempts.get(), 3);
-        assert_eq!(*get_or_load(&mut slot, load).unwrap(), 7);
+        assert_eq!(*get_or_load(&mut slot, dir, load).unwrap(), 7);
         assert_eq!(attempts.get(), 3); // cached Ok is reused
     }
 
     #[test]
-    fn a_missing_variable_names_itself() {
-        let err = load_from_env("VOXI_TEST_UNSET_MODEL_DIR", "test model", "pkg", |_| Ok::<_, String>(())).unwrap_err();
-        assert_eq!(err, "VOXI_TEST_UNSET_MODEL_DIR is not set");
+    fn switching_directories_discards_the_previous_load() {
+        let mut slot = Some((PathBuf::from("first"), 7));
+        let second = Path::new("second");
+        let err = get_or_load(&mut slot, second, |_| Err("unavailable".into())).unwrap_err();
+        assert_eq!(err, "unavailable");
+        assert!(slot.is_none());
+        assert_eq!(*get_or_load(&mut slot, second, |_| Ok(8)).unwrap(), 8);
+        assert_eq!(slot, Some((second.to_owned(), 8)));
     }
 }

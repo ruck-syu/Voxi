@@ -431,9 +431,15 @@ pub struct Settings {
     /// Whether Voxi shows its icon in the menu bar. With it hidden, the
     /// hotkey opens Voxi, and opening the app again shows Settings.
     pub show_menu_bar_icon: bool,
+    #[serde(default = "default_true")]
+    pub local_model_enabled: bool,
     /// Set after the first command runs. Until then the command box cycles
     /// example commands; afterwards it shows plain placeholder text.
     pub ran_first_command: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -566,6 +572,7 @@ impl Default for Settings {
             shortcuts: Vec::new(),
             nicknames: Vec::new(),
             show_menu_bar_icon: true,
+            local_model_enabled: true,
             ran_first_command: false,
         }
     }
@@ -742,13 +749,23 @@ mod tests {
         fs::write(&path, legacy).unwrap();
         let (settings, warning) = Settings::load_with_warning(&path);
         assert!(warning.is_none());
+        assert!(settings.local_model_enabled);
         assert_eq!(fs::read(&path).unwrap(), legacy);
         settings.save(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(json["version"], 1);
+        assert_eq!(json["data"]["localModelEnabled"], true);
         assert_eq!(Settings::load(&path).hotkey, "Alt+Space");
         assert_eq!(Settings::load(&path).extra_folders, vec!["/tmp"]);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn local_model_preference_can_be_disabled_and_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        Settings { local_model_enabled: false, ..Settings::default() }.save(&path).unwrap();
+        assert!(!Settings::load(&path).local_model_enabled);
     }
 
     #[test]

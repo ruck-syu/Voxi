@@ -16,7 +16,6 @@ fn preview_shows_the_source_folder_for_transfers_and_trash() {
     }
 }
 
-#[cfg(feature = "tiny-model")]
 #[test]
 fn schedule_cross_check_matches_the_scheduler_and_named_weekdays() {
     use chrono::TimeZone;

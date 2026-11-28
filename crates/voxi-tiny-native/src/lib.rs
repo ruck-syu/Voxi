@@ -7,6 +7,8 @@ use tokenizers::Tokenizer;
 
 const CONFIG_SHA256: &str = "d833cc011ea12e96ff11e8c718223206a7a8985f35e553684602bcfb432aede9";
 pub const PLAN_PACKAGE_ID: &str = "voxi-plan-v4c-q8_0-2026-11-17";
+pub const PLAN_PACKAGE_BYTES: u64 = 18_985_148;
+pub const PLAN_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model-q8_0.gguf"];
 const PLAN_TOKENIZER_SHA256: &str =
     "c9dda81803280849da5f5c63f9c6781cebd0c866601099fa201d28f5f68f6db8";
 const PLAN_WEIGHTS_SHA256: &str =
@@ -79,17 +81,10 @@ impl NativeRewriter {
             ));
         }
         let dir = model_dir.as_ref();
-        let config_path = dir.join("config.json");
-        let model_path = dir.join("model-q8_0.gguf");
-        let tokenizer_path = dir.join("tokenizer.json");
-        for p in [&config_path, &model_path, &tokenizer_path] {
-            if !p.is_file() {
-                return Err(NativeError::Model(format!("missing {}", p.display())));
-            }
-        }
-        let cfg_bytes = verified_bytes(&config_path, CONFIG_SHA256)?;
-        let tokenizer_bytes = verified_bytes(&tokenizer_path, PLAN_TOKENIZER_SHA256)?;
-        let model_bytes = verified_bytes(&model_path, PLAN_WEIGHTS_SHA256)?;
+        let [config, tokenizer, weights] = PLAN_FILES;
+        let cfg_bytes = verified_bytes(dir, config)?;
+        let tokenizer_bytes = verified_bytes(dir, tokenizer)?;
+        let model_bytes = verified_bytes(dir, weights)?;
         let ids: ConfigIds = serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
         let mut model_cfg: serde_json::Value =
             serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
@@ -213,9 +208,24 @@ fn verify_identity(bytes: &[u8], expected: &str, file: &str) -> Result<(), Nativ
     Ok(())
 }
 
-fn verified_bytes(path: &Path, expected: &str) -> Result<Vec<u8>, NativeError> {
+/// Check that a file belongs to the pinned model package before installing it.
+pub fn verify_package_file(file_name: &str, bytes: &[u8]) -> Result<(), NativeError> {
+    let expected = match file_name {
+        "config.json" => CONFIG_SHA256,
+        "tokenizer.json" => PLAN_TOKENIZER_SHA256,
+        "model-q8_0.gguf" => PLAN_WEIGHTS_SHA256,
+        _ => return Err(NativeError::PackageMismatch { file: file_name.to_string() }),
+    };
+    verify_identity(bytes, expected, file_name)
+}
+
+fn verified_bytes(dir: &Path, name: &str) -> Result<Vec<u8>, NativeError> {
+    let path = dir.join(name);
+    if !path.is_file() {
+        return Err(NativeError::Model(format!("missing {}", path.display())));
+    }
     let bytes = fs::read(path).map_err(model_err)?;
-    verify_identity(&bytes, expected, &path.display().to_string())?;
+    verify_package_file(name, &bytes)?;
     // The exact verified bytes are parsed, not a second read of a mutable path.
     Ok(bytes)
 }
@@ -260,6 +270,16 @@ mod tests {
     }
 
     #[test]
+    fn package_verification_rejects_unknown_names_and_invalid_bytes() {
+        for file in PLAN_FILES.into_iter().chain(["other.json", "../config.json"]) {
+            assert!(matches!(
+                verify_package_file(file, b"invalid file"),
+                Err(NativeError::PackageMismatch { file: rejected }) if rejected == file
+            ));
+        }
+    }
+
+    #[test]
     fn failed_load_does_not_poison_later_load_attempts() {
         let missing =
             std::env::temp_dir().join(format!("voxi-missing-model-{}", std::process::id()));
@@ -276,6 +296,14 @@ mod tests {
     fn instances_work_after_host_pool_initialization_and_failed_load() {
         rayon::join(|| 1, || 2); // Simulate a host that already uses Rayon.
         let model_dir = std::env::var("VOXI_PLAN_MODEL_DIR").expect("export path");
+        let mut size = 0;
+        for name in PLAN_FILES {
+            let bytes = fs::read(Path::new(&model_dir).join(name)).unwrap();
+            verify_package_file(name, &bytes).unwrap();
+            assert!(verify_package_file("unknown", &bytes).is_err());
+            size += bytes.len() as u64;
+        }
+        assert_eq!(size, PLAN_PACKAGE_BYTES);
         let missing =
             std::env::temp_dir().join(format!("voxi-missing-model-{}", std::process::id()));
         assert!(NativeRewriter::load_plan(&missing).is_err());

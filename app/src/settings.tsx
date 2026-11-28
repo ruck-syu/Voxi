@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, errorMessage, installedHotkeyAfterSave, tildify, type RecoveryStatus, type Reports, type Review, type ScheduledTask, type Settings, type Shortcut } from "./api";
+import { listen } from "@tauri-apps/api/event";
+import { api, errorMessage, inTauri, installedHotkeyAfterSave, tildify, type LocalModelProgress, type LocalModelStatus, type RecoveryStatus, type Reports, type Review, type ScheduledTask, type Settings, type Shortcut } from "./api";
 import { appVersion, canCheckForUpdates, checkAndInstall, useUpdateState } from "./updates";
 import { Sheet, TOO_LONG, prettyHotkey, shortcutLengthIssue } from "./ui";
 
@@ -19,11 +20,13 @@ type ShortcutEditorState =
   | { k: "list" }
   | { k: "editing"; list: Shortcut[]; index: number; showLengthError: boolean };
 type FolderPicker = typeof api.pickFolder;
+type BeginModelOperation = () => (() => void) | null;
 
 /** Everything a Settings tab can use. */
 type TabContext = {
   settings: Settings;
   persist: (s: Settings) => Promise<boolean>;
+  beginModelOperation: BeginModelOperation;
   pickFolder: FolderPicker;
   shortcutEditor: ShortcutEditorState;
   setShortcutEditor: (editor: ShortcutEditorState) => void;
@@ -56,7 +59,7 @@ const TABS = [
   {
     id: "general", label: "General", icon: "general",
     badge: () => null,
-    render: (c: TabContext) => <GeneralTab settings={c.settings} persist={c.persist} />,
+    render: (c: TabContext) => <GeneralTab settings={c.settings} persist={c.persist} beginModelOperation={c.beginModelOperation} />,
   },
   {
     id: "scheduled", label: "Scheduled", icon: "scheduled",
@@ -363,11 +366,11 @@ export function SettingsView({
 }) {
   const [tab, setTab] = useState<Tab>("general");
   const [save, setSave] = useState<SaveState>({ k: "idle" });
-  const [picking, setPicking] = useState(false);
+  const [auxiliary, setAuxiliary] = useState<"picking" | "model" | null>(null);
   const [shortcutEditor, setShortcutEditor] = useState<ShortcutEditorState>({ k: "list" });
   const [activeTasks, setActiveTasks] = useState<number | null>(null);
-  const operation = useRef<"saving" | "picking" | null>(null);
-  const busy = save.k === "saving" || picking;
+  const operation = useRef<"saving" | "picking" | "model" | null>(null);
+  const busy = save.k === "saving" || auxiliary !== null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -415,21 +418,32 @@ export function SettingsView({
     }
   };
 
-  const pickFolder: FolderPicker = async (options) => {
+  const beginAuxiliaryOperation = (kind: "picking" | "model") => {
     if (operation.current !== null) return null;
-    operation.current = "picking";
+    operation.current = kind;
+    setAuxiliary(kind);
     const release = beginOperation();
-    setPicking(true);
+    return () => {
+      operation.current = null;
+      setAuxiliary(null);
+      release();
+    };
+  };
+
+  const pickFolder: FolderPicker = async (options) => {
+    const release = beginAuxiliaryOperation("picking");
+    if (!release) return null;
     try {
       return await api.pickFolder(options);
     } finally {
-      operation.current = null;
-      setPicking(false);
       release();
     }
   };
 
-  const context: TabContext = { settings, persist, pickFolder, activeTasks, shortcutEditor, setShortcutEditor, onReview };
+  const context: TabContext = {
+    settings, persist, beginModelOperation: () => beginAuxiliaryOperation("model"),
+    pickFolder, activeTasks, shortcutEditor, setShortcutEditor, onReview,
+  };
   const current = TABS.find((t) => t.id === tab)!;
 
   return (
@@ -444,7 +458,7 @@ export function SettingsView({
         </button>
       }
     >
-      <fieldset key={tab} id="settings-panel" role="tabpanel" tabIndex={0} aria-labelledby={`settings-tab-${tab}`} className="tab-panel" disabled={busy} aria-busy={busy}>
+      <fieldset key={tab} id="settings-panel" role="tabpanel" tabIndex={0} aria-labelledby={`settings-tab-${tab}`} className="tab-panel" disabled={busy} aria-busy={busy && auxiliary !== "model"}>
         {current.render(context)}
       </fieldset>
     </Sheet>
@@ -453,7 +467,9 @@ export function SettingsView({
 
 type TabProps = { settings: Settings; persist: (s: Settings) => Promise<boolean> };
 
-function GeneralTab({ settings, persist }: TabProps) {
+type LocalModelProps = TabProps & { beginModelOperation: BeginModelOperation };
+
+function GeneralTab({ settings, persist, beginModelOperation }: LocalModelProps) {
   const [recording, setRecording] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
   return <>
@@ -507,6 +523,7 @@ function GeneralTab({ settings, persist }: TabProps) {
         <button className="secondary small" onClick={() => { setLinkError(null); api.openHex().catch((e) => setLinkError(errorMessage(e))); }}>Get Hex</button>
       </Row>
     </Group>
+    <LocalModelGroup settings={settings} persist={persist} beginModelOperation={beginModelOperation} />
     <Group title="Updates">
       <UpdatesRow />
     </Group>
@@ -517,6 +534,130 @@ function GeneralTab({ settings, persist }: TabProps) {
 }
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+
+function LocalModelGroup({ settings, persist, beginModelOperation }: LocalModelProps) {
+  const [status, setStatus] = useState<LocalModelStatus | null>(null);
+  const [progress, setProgress] = useState<LocalModelProgress | null>(null);
+  const [action, setAction] = useState<"status" | "download" | "remove" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const mounted = useRef(false);
+  const actionButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    let disposed = false;
+    api.localModelStatus().then((result) => {
+      if (!disposed) setStatus(result);
+    }).catch((e) => {
+      if (!disposed) setNote(errorMessage(e));
+    });
+
+    const onProgress = (payload: LocalModelProgress) => {
+      if (!disposed) setProgress(payload);
+    };
+    const onMockProgress = (event: Event) => onProgress((event as CustomEvent<LocalModelProgress>).detail);
+    const subscription = inTauri
+      ? listen<LocalModelProgress>("local-model-progress", ({ payload }) => onProgress(payload)).catch(() => undefined)
+      : undefined;
+    if (!inTauri) window.addEventListener("local-model-progress", onMockProgress);
+
+    return () => {
+      mounted.current = false;
+      disposed = true;
+      if (subscription) void subscription.then((unlisten) => unlisten?.()).catch(() => {});
+      if (!inTauri) window.removeEventListener("local-model-progress", onMockProgress);
+    };
+  }, []);
+
+  const run = async (kind: NonNullable<typeof action>) => {
+    const release = beginModelOperation();
+    if (!release) return;
+    const restoreFocus = document.activeElement === actionButton.current;
+    setAction(kind);
+    setNote(null);
+    setProgress(null);
+    let downloaded = false;
+    try {
+      const command = kind === "download" ? api.downloadLocalModel : kind === "remove" ? api.removeLocalModel : api.localModelStatus;
+      const result = await command();
+      if (mounted.current) setStatus(result);
+      downloaded = kind === "download";
+    } catch (e) {
+      if (mounted.current) setNote(errorMessage(e));
+    } finally {
+      if (mounted.current) setAction(null);
+      release();
+    }
+    if (mounted.current && downloaded && !settings.localModelEnabled) {
+      await persist({ ...settings, localModelEnabled: true });
+    }
+    if (restoreFocus) requestAnimationFrame(() => {
+      if (document.activeElement === document.body) actionButton.current?.focus();
+    });
+  };
+
+  const downloading = action === "download";
+  const knownProgress = downloading && progress && progress.total > 0 ? progress : null;
+  const fraction = knownProgress ? Math.max(0, Math.min(knownProgress.done / knownProgress.total, 1)) : null;
+  const size = `~${mb(status?.sizeBytes || 19_000_000).replace(/\.0$/, "")} MB`;
+  let packageDescription: React.ReactNode = "Checking model status…";
+  if (downloading) packageDescription = "Downloading and verifying by SHA-256.";
+  else if (action === "remove") packageDescription = "Removing the model package…";
+  else if (status?.source === "downloaded") packageDescription = `Installed on this Mac (${size}).`;
+  else if (status?.source === "none") packageDescription = `Not downloaded (${size}, verified by SHA-256).`;
+  else if (status?.source === "env") {
+    packageDescription = <span className="local-model-path">VOXI_PLAN_MODEL_DIR{status.path && `: ${tildify(status.path)}`}</span>;
+  }
+
+  return <Group title="Local model">
+    <Row icon="shield" label="Use local model fallback" htmlFor="local-model" description={
+      <span id="local-model-description">Built-in rules and vocabulary packs always run first. The local model privately handles phrasings they miss on this Mac. You’ll preview changes before they run.</span>
+    }>
+      <input
+        id="local-model"
+        className="switch"
+        type="checkbox"
+        aria-describedby="local-model-description"
+        checked={settings.localModelEnabled}
+        onChange={(e) => persist({ ...settings, localModelEnabled: e.target.checked })}
+      />
+    </Row>
+    <Row icon="update" className="updates" label={<>Model package
+      {status?.source === "downloaded" && <span className="pill ok">Ready</span>}
+      {status?.source === "env" && <span className="pill">Dev override</span>}
+    </>} description={note ? <span className="warn" role="alert">{note}</span> : <span role="status">{packageDescription}</span>}>
+      {status?.source === "none" && (
+        <button ref={actionButton} className="secondary small" disabled={action !== null} onClick={() => void run("download")}>
+          {downloading ? "Downloading…" : "Download"}
+        </button>
+      )}
+      {status?.source === "downloaded" && (
+        <button ref={actionButton} className="link remove" disabled={action !== null} onClick={() => void run("remove")}>
+          {action === "remove" ? "Removing…" : "Remove"}
+        </button>
+      )}
+      {!status && (note || action === "status") && (
+        <button ref={actionButton} className="secondary small" disabled={action !== null} onClick={() => void run("status")}>Retry</button>
+      )}
+      {downloading && (
+        <div className="update-status">
+          {knownProgress && <span className="row-desc">{mb(knownProgress.done)} of {mb(knownProgress.total)} MB</span>}
+          <div
+            className="progress"
+            role="progressbar"
+            aria-label="Model download"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={fraction === null ? undefined : Math.round(fraction * 100)}
+            data-indeterminate={fraction === null ? "" : undefined}
+          >
+            <span style={{ width: `${(fraction ?? 0.3) * 100}%` }} />
+          </div>
+        </div>
+      )}
+    </Row>
+  </Group>;
+}
 
 /** The installed version, and a button that fetches and installs the latest
  *  release, with a progress bar and its notes while it downloads. */

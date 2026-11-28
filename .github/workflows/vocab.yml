@@ -41,10 +41,10 @@ jobs:
       - name: Test signed pack, plans, and parser corpus
         working-directory: app/src-tauri
         run: |
-          env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR cargo test --locked --lib vocab::tests
-          env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR cargo test --locked --lib plan::tests::messy::vocab_
-          env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR cargo test --locked --lib parse::corpus_tests::corpus_commands_build_the_intended_intent
-          env -u VOXI_PLAN_MODEL_DIR -u VOXI_TINY_MODEL_DIR cargo test --locked --lib messy_mac_plans_every_accepted_corpus_command
+          env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib vocab::tests
+          env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib plan::tests::messy::vocab_
+          env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib parse::corpus_tests::corpus_commands_build_the_intended_intent
+          env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib messy_mac_plans_every_accepted_corpus_command
 
   publish:
     needs: validate

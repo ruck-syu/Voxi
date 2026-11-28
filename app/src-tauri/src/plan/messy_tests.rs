@@ -1417,6 +1417,171 @@ fn messy_mac_create_then_delete_contents_targets_the_new_folder() {
     assert_eq!(action_plan(&fixture, command, ENTRY_LIMIT), [Action::Trash { path: downloads.join("test1/old.txt") }]);
 }
 
+#[test]
+fn chain_contents_and_unzip_use_the_named_folder() {
+    let fixture = MessyMac::new();
+    let downloads = fixture.roots().downloads();
+    let test = downloads.join("test1");
+    let prefix = "create a folder in downloads named test1 and";
+    for clause in ["zip its contents", "convert its contents to png", "move its contents to Pictures", "delete its contents"] {
+        assert_eq!(
+            action_plan(&fixture, &format!("{prefix} {clause}"), ENTRY_LIMIT),
+            [Action::CreateFolder { path: test.clone() }],
+            "{clause}"
+        );
+    }
+    let unzip = format!("{prefix} unzip Downloads/Archive.zip into it");
+    assert_eq!(
+        action_plan(&fixture, &unzip, ENTRY_LIMIT),
+        [
+            Action::CreateFolder { path: test.clone() },
+            Action::Unzip { path: downloads.join("Archive.zip"), destination: test.join("Archive") }
+        ]
+    );
+    assert!(matches!(
+        action_plan(&fixture, &format!("{unzip} then move them to Desktop"), ENTRY_LIMIT).as_slice(),
+        [Action::CreateFolder { .. }, Action::Unzip { destination, .. }, Action::Move { from, .. }]
+        if destination == from && from == &test.join("Archive")
+    ));
+    fs::create_dir_all(test.join("Archive")).unwrap();
+    assert_eq!(
+        action_plan(&fixture, &unzip, ENTRY_LIMIT),
+        [Action::Unzip { path: downloads.join("Archive.zip"), destination: test.join("Archive 2") }]
+    );
+    for name in ["one.jpg", "two.heic"] {
+        fs::write(test.join(name), b"image").unwrap();
+    }
+    let convert = action_plan(&fixture, &format!("{prefix} convert its contents to png"), ENTRY_LIMIT);
+    assert_eq!(convert.len(), 2);
+    assert!(convert.iter().all(|action| matches!(action, Action::ConvertImage { path, output, .. }
+        if path.parent() == Some(test.as_path()) && output == &path.with_extension("png"))));
+    let zip = action_plan(&fixture, &format!("{prefix} zip its contents"), ENTRY_LIMIT);
+    assert_eq!(zip.len(), 2);
+    assert!(zip.iter().all(|action| matches!(action, Action::Zip { path, output }
+        if path.parent() == Some(test.as_path()) && output.parent() == Some(test.as_path()))));
+    assert!(matches!(
+        fixture.plan_command(&format!("{prefix} move PDFs from Desktop into it and delete its contents"), ENTRY_LIMIT),
+        Err(Stop::Problem(message)) if message.contains("reads a folder changed")
+    ));
+}
+
+#[test]
+fn chain_them_selects_exact_previous_outputs_including_collision_names() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let archive = roots.home.join("Documents/Archive");
+    fs::write(roots.downloads().join("another.pdf"), b"new PDF").unwrap();
+    fs::write(archive.join("another.pdf"), b"existing PDF").unwrap();
+    for clause in ["zip them", "copy them to Pictures", "move them to Pictures", "delete them"] {
+        let command = format!("move all PDFs from Downloads to Documents/Archive and {clause}");
+        let actions = action_plan(&fixture, &command, ENTRY_LIMIT);
+        let [Action::Move { to: first, .. }, Action::Move { to: second, .. }, tail @ ..] = actions.as_slice() else {
+            panic!("{command}: {actions:?}")
+        };
+        assert_eq!(first, &archive.join("another 2.pdf"));
+        assert_eq!(second, &archive.join("Resume 📄.pdf"));
+        let sources: Vec<_> = tail
+            .iter()
+            .map(|action| match (clause, action) {
+                ("zip them", Action::Zip { path, .. }) | ("delete them", Action::Trash { path }) => path,
+                ("copy them to Pictures", Action::Copy { from, .. }) | ("move them to Pictures", Action::Move { from, .. }) => from,
+                _ => panic!("{command}: {action:?}"),
+            })
+            .collect();
+        assert_eq!(sources, [first, second], "{command}");
+    }
+    fs::write(roots.desktop().join("other.pdf"), b"second PDF").unwrap();
+    let actions = action_plan(
+        &fixture,
+        "create a folder named Out in Downloads, move PDFs from Desktop into it, and copy them to Documents",
+        ENTRY_LIMIT,
+    );
+    assert!(matches!(actions.as_slice(),
+        [Action::CreateFolder { path }, Action::Move { to: first, .. }, Action::Move { to: second, .. },
+         Action::Copy { from: copied_first, .. }, Action::Copy { from: copied_second, .. }]
+        if path == &roots.downloads().join("Out") && first == copied_first && second == copied_second));
+    assert!(matches!(
+        action_plan(&fixture, "copy Downloads/Archive.zip to Desktop and delete it", ENTRY_LIMIT).as_slice(),
+        [Action::Copy { to, .. }, Action::Trash { path }] if to == path
+    ));
+    for command in [
+        "delete Downloads/Archive.zip and zip them",
+        "move DMGs from Pictures to Desktop and copy them to Documents",
+        "convert images in Pictures to png then move them to Desktop",
+    ] {
+        assert!(
+            matches!(fixture.plan_command(command, ENTRY_LIMIT),
+            Err(Stop::Problem(message)) if message.contains("produced no items")),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn chain_converts_transferred_images_and_uses_their_converted_outputs() {
+    let fixture = MessyMac::new();
+    let downloads = fixture.roots().downloads();
+    let review = downloads.join("Review");
+    fs::create_dir(&review).unwrap();
+    for name in ["a.jpg", "b.heic"] {
+        fs::write(downloads.join(name), b"image").unwrap();
+    }
+    fs::write(review.join("a.png"), b"existing image").unwrap();
+    let actions =
+        action_plan(&fixture, "copy all images from Downloads to Review and convert them to png then move them to Pictures", ENTRY_LIMIT);
+    assert!(matches!(actions.as_slice(),
+        [Action::Copy { to: first, .. }, Action::Copy { to: second, .. },
+         Action::ConvertImage { path: converted_first, output: first_out, .. },
+         Action::ConvertImage { path: converted_second, output: second_out, .. },
+         Action::Move { from: moved_first, .. }, Action::Move { from: moved_second, .. }]
+        if first == converted_first && second == converted_second
+            && first_out == &review.join("a 2.png") && second_out == &review.join("b.png")
+            && first_out == moved_first && second_out == moved_second));
+}
+
+#[test]
+fn named_subfolder_phrasings_plan_only_nested_files() {
+    let fixture = MessyMac::new();
+    let downloads = fixture.roots().downloads();
+    let first = downloads.join("Incoming/deeper/more.pdf");
+    let second = downloads.join("Incoming/nested.pdf");
+    let expected = [Action::Trash { path: first.clone() }, Action::Trash { path: second.clone() }];
+    for command in [
+        "delete pdfs in downloads subfolders",
+        "delete the pdfs in downloads subfolders",
+        "delete pdfs in downloads' subfolders",
+        "delete the pdfs in downloads's subfolders",
+        "delete pdfs in downloads subfolders only",
+        "delete the pdfs in downloads from subfolders",
+    ] {
+        assert_eq!(action_plan(&fixture, command, ENTRY_LIMIT), expected, "{command}");
+    }
+    assert!(matches!(
+        action_plan(&fixture, "move pdfs from downloads subfolders to documents", ENTRY_LIMIT).as_slice(),
+        [Action::Move { from: a, .. }, Action::Move { from: b, .. }] if a == &first && b == &second
+    ));
+    let pictures = fixture.roots().home.join("Pictures");
+    fs::write(pictures.join("direct.png"), b"image").unwrap();
+    assert!(matches!(
+        action_plan(&fixture, "copy images in pictures subfolders to backup", ENTRY_LIMIT).as_slice(),
+        [Action::CreateFolder { .. }, Action::Copy { from, .. }] if from == &pictures.join("Screenshots/Snow 雪.png")
+    ));
+}
+
+#[test]
+fn promoted_folder_and_resize_wordings_plan_standard_actions() {
+    let fixture = MessyMac::new();
+    for (command, ordinary) in [
+        ("Make Archive and Backup folders on Desktop", "create folders named Archive and Backup in Desktop"),
+        ("Make \"Atlas\" and \"Birch\" folder in Desktop", "create folders named Atlas and Birch in Desktop"),
+    ] {
+        assert_eq!(action_plan(&fixture, command, ENTRY_LIMIT), action_plan(&fixture, ordinary, ENTRY_LIMIT));
+    }
+    fs::write(fixture.roots().desktop().join("photo.jpg"), b"image").unwrap();
+    assert!(matches!(action_plan(&fixture, "Make photo.jpg 1200 pixels wide", ENTRY_LIMIT).as_slice(),
+        [Action::ResizeImage { path, max_width_px: 1200, .. }] if path == &fixture.roots().desktop().join("photo.jpg")));
+}
+
 /// The repeating tasks a user had stopped for review after an update must
 /// still plan each run against today's files.
 #[test]

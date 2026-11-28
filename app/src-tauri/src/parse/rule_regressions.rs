@@ -401,6 +401,40 @@ fn named_folder_in_all_or_the_subfolders_opts_in() {
 }
 
 #[test]
+fn named_subfolder_sources_do_not_include_direct_files() {
+    for (command, folder) in [
+        ("delete pdfs in downloads subfolders", "downloads"),
+        ("delete the pdfs in downloads subfolders", "downloads"),
+        ("delete pdfs in downloads' subfolders", "downloads"),
+        ("delete the pdfs in downloads's subfolders", "downloads"),
+        ("delete pdfs in downloads subfolders only", "downloads"),
+        ("delete the pdfs in downloads from subfolders", "downloads"),
+        ("move pdfs from downloads subfolders to documents", "downloads"),
+        ("copy images in pictures subfolders to backup", "pictures"),
+        ("copy PDFs from \"Shared Work\" subfolders to Backup", "Shared Work"),
+    ] {
+        let intent = parse(command).unwrap_or_else(|why| panic!("{command}: {why}"));
+        assert!(
+            matches!(intent.source(), Some(Source::Set { folder: Some(name), filter })
+            if name == folder && filter.include_subfolders && filter.only_subfolders),
+            "{command}"
+        );
+    }
+    for command in [
+        "delete PDFs in its subfolders only",
+        "delete PDFs in your subfolders",
+        "delete PDFs in some subfolders",
+        "move PDFs from subfolders to Documents",
+        "move PDFs from Downloads including subfolders to Documents",
+        "delete PDFs in Downloads subfolders including subfolders",
+        "delete PDFs modified in Downloads subfolders",
+        "delete PDFs after February 29 2026 in Downloads subfolders",
+    ] {
+        assert!(matches!(parse_classified(command), Err(ParseFailure::HardRefusal(_))), "{command}");
+    }
+}
+
+#[test]
 fn post_destination_date_verb_filters_carry_date_field_or_refuse() {
     use crate::model::{DateField, DayRef};
     assert_eq!(

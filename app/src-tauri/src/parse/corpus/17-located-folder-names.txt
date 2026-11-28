@@ -1,0 +1,5 @@
+
+Make Archive and Backup folders on Desktop => {"intent":"create_folders","names":["Archive","Backup"],"parent":"Desktop"}
+Make "Atlas" and "Birch" folder in Desktop => {"intent":"create_folders","names":["Atlas","Birch"],"parent":"Desktop"}
+Make a folder on Desktop => !
+Make some folders on Desktop => !

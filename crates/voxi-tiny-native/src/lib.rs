@@ -5,15 +5,14 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, time::Instant};
 use tokenizers::Tokenizer;
 
-pub const MAX_INPUT_TOKENS: usize = 64;
-pub const MAX_NEW_TOKENS: usize = 64;
-pub const MODEL_PACKAGE_ID: &str = "voxi-tiny-v3-q8_0-2026-11-16";
 const CONFIG_SHA256: &str = "d833cc011ea12e96ff11e8c718223206a7a8985f35e553684602bcfb432aede9";
-const TOKENIZER_SHA256: &str = "4629b0bb9b2c52f0a1364a8db3f609697e2ca4179e3d5ad3470a3267b4aeedd6";
-const WEIGHTS_SHA256: &str = "10ee3c175bf71a77f9104cb6293416721bc81a174b97a1e6dc52715543986245";
 pub const PLAN_PACKAGE_ID: &str = "voxi-plan-v4c-q8_0-2026-11-17";
-const PLAN_TOKENIZER_SHA256: &str = "c9dda81803280849da5f5c63f9c6781cebd0c866601099fa201d28f5f68f6db8";
-const PLAN_WEIGHTS_SHA256: &str = "7f0c2139e54d682d9acb7bf477ec938975f5f169a049af633ea81beea17deb99";
+pub const PLAN_PACKAGE_BYTES: u64 = 18_985_148;
+pub const PLAN_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model-q8_0.gguf"];
+const PLAN_TOKENIZER_SHA256: &str =
+    "c9dda81803280849da5f5c63f9c6781cebd0c866601099fa201d28f5f68f6db8";
+const PLAN_WEIGHTS_SHA256: &str =
+    "7f0c2139e54d682d9acb7bf477ec938975f5f169a049af633ea81beea17deb99";
 
 #[derive(Debug)]
 pub enum NativeError {
@@ -67,42 +66,25 @@ struct RewriterCore {
 }
 
 impl NativeRewriter {
-    pub fn load(model_dir: impl AsRef<Path>) -> Result<Self, NativeError> {
-        Self::load_with_threads(model_dir, 1)
+    pub fn load_plan(model_dir: impl AsRef<Path>) -> Result<Self, NativeError> {
+        Self::load_plan_with_threads(model_dir, 1)
     }
 
-    /// Load with a dedicated CPU pool, independent of the host's Rayon pool.
-    /// Instances and failed/retried loads never reconfigure process-global state.
-    pub fn load_with_threads(
+    /// Load the pinned plan model with a dedicated CPU pool.
+    pub fn load_plan_with_threads(
         model_dir: impl AsRef<Path>,
         threads: usize,
     ) -> Result<Self, NativeError> {
-        Self::load_package(model_dir, threads, false)
-    }
-
-    /// Separately pinned structured-plan candidate. V3 remains unchanged.
-    pub fn load_plan(model_dir: impl AsRef<Path>) -> Result<Self, NativeError> {
-        Self::load_package(model_dir, 1, true)
-    }
-
-    fn load_package(model_dir: impl AsRef<Path>, threads: usize, plan: bool) -> Result<Self, NativeError> {
         if threads == 0 || threads > 64 {
             return Err(NativeError::InvalidInput(
                 "threads must be between 1 and 64".into(),
             ));
         }
         let dir = model_dir.as_ref();
-        let config_path = dir.join("config.json");
-        let model_path = dir.join("model-q8_0.gguf");
-        let tokenizer_path = dir.join("tokenizer.json");
-        for p in [&config_path, &model_path, &tokenizer_path] {
-            if !p.is_file() {
-                return Err(NativeError::Model(format!("missing {}", p.display())));
-            }
-        }
-        let cfg_bytes = verified_bytes(&config_path, CONFIG_SHA256)?;
-        let tokenizer_bytes = verified_bytes(&tokenizer_path, if plan { PLAN_TOKENIZER_SHA256 } else { TOKENIZER_SHA256 })?;
-        let model_bytes = verified_bytes(&model_path, if plan { PLAN_WEIGHTS_SHA256 } else { WEIGHTS_SHA256 })?;
+        let [config, tokenizer, weights] = PLAN_FILES;
+        let cfg_bytes = verified_bytes(dir, config)?;
+        let tokenizer_bytes = verified_bytes(dir, tokenizer)?;
+        let model_bytes = verified_bytes(dir, weights)?;
         let ids: ConfigIds = serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
         let mut model_cfg: serde_json::Value =
             serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
@@ -112,7 +94,7 @@ impl NativeRewriter {
         let cfg: Config = serde_json::from_value(model_cfg).map_err(model_err)?;
         let mut tokenizer = Tokenizer::from_bytes(&tokenizer_bytes)
             .map_err(|e| NativeError::Model(e.to_string()))?;
-        // This checkpoint's tokenizer.json persists truncation at 64. Disable it
+        // Disable the tokenizer’s built-in truncation
         // so length validation sees the complete token sequence and refuses it.
         tokenizer
             .with_truncation(None)
@@ -127,7 +109,7 @@ impl NativeRewriter {
             T5ForConditionalGeneration::load(vb, &cfg).map_err(model_err)
         })?;
         let _ = ids.pad_token_id;
-        let unknown_id = if plan { tokenizer.token_to_id("<unk>") } else { None };
+        let unknown_id = tokenizer.token_to_id("<unk>");
         Ok(Self {
             pool,
             core: RewriterCore {
@@ -136,8 +118,8 @@ impl NativeRewriter {
                 device,
                 eos_id: ids.eos_token_id,
                 start_id: ids.decoder_start_token_id,
-                max_input: if plan { 192 } else { MAX_INPUT_TOKENS },
-                max_output: if plan { 256 } else { MAX_NEW_TOKENS },
+                max_input: 192,
+                max_output: 256,
                 unknown_id,
             },
         })
@@ -166,7 +148,9 @@ impl RewriterCore {
             ));
         }
         if self.unknown_id.is_some_and(|id| input_ids.contains(&id)) {
-            return Err(NativeError::InvalidInput("unknown characters; quote literal names so they can be preserved exactly".into()));
+            return Err(NativeError::InvalidInput(
+                "unknown characters; quote literal names so they can be preserved exactly".into(),
+            ));
         }
         if input_ids.len() > self.max_input {
             return Err(NativeError::InputTooLong {
@@ -224,9 +208,24 @@ fn verify_identity(bytes: &[u8], expected: &str, file: &str) -> Result<(), Nativ
     Ok(())
 }
 
-fn verified_bytes(path: &Path, expected: &str) -> Result<Vec<u8>, NativeError> {
+/// Check that a file belongs to the pinned model package before installing it.
+pub fn verify_package_file(file_name: &str, bytes: &[u8]) -> Result<(), NativeError> {
+    let expected = match file_name {
+        "config.json" => CONFIG_SHA256,
+        "tokenizer.json" => PLAN_TOKENIZER_SHA256,
+        "model-q8_0.gguf" => PLAN_WEIGHTS_SHA256,
+        _ => return Err(NativeError::PackageMismatch { file: file_name.to_string() }),
+    };
+    verify_identity(bytes, expected, file_name)
+}
+
+fn verified_bytes(dir: &Path, name: &str) -> Result<Vec<u8>, NativeError> {
+    let path = dir.join(name);
+    if !path.is_file() {
+        return Err(NativeError::Model(format!("missing {}", path.display())));
+    }
     let bytes = fs::read(path).map_err(model_err)?;
-    verify_identity(&bytes, expected, &path.display().to_string())?;
+    verify_package_file(name, &bytes)?;
     // The exact verified bytes are parsed, not a second read of a mutable path.
     Ok(bytes)
 }
@@ -271,11 +270,21 @@ mod tests {
     }
 
     #[test]
+    fn package_verification_rejects_unknown_names_and_invalid_bytes() {
+        for file in PLAN_FILES.into_iter().chain(["other.json", "../config.json"]) {
+            assert!(matches!(
+                verify_package_file(file, b"invalid file"),
+                Err(NativeError::PackageMismatch { file: rejected }) if rejected == file
+            ));
+        }
+    }
+
+    #[test]
     fn failed_load_does_not_poison_later_load_attempts() {
         let missing =
             std::env::temp_dir().join(format!("voxi-missing-model-{}", std::process::id()));
         for _ in 0..2 {
-            let error = NativeRewriter::load(&missing)
+            let error = NativeRewriter::load_plan(&missing)
                 .err()
                 .expect("missing model must refuse");
             assert!(error.to_string().contains("missing"), "{error}");
@@ -283,16 +292,24 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires VOXI_TINY_TEST_MODEL_DIR pointing to the exported local model"]
+    #[ignore = "requires VOXI_PLAN_MODEL_DIR pointing to the exported local model"]
     fn instances_work_after_host_pool_initialization_and_failed_load() {
         rayon::join(|| 1, || 2); // Simulate a host that already uses Rayon.
-        let model_dir = std::env::var("VOXI_TINY_TEST_MODEL_DIR").expect("export path");
+        let model_dir = std::env::var("VOXI_PLAN_MODEL_DIR").expect("export path");
+        let mut size = 0;
+        for name in PLAN_FILES {
+            let bytes = fs::read(Path::new(&model_dir).join(name)).unwrap();
+            verify_package_file(name, &bytes).unwrap();
+            assert!(verify_package_file("unknown", &bytes).is_err());
+            size += bytes.len() as u64;
+        }
+        assert_eq!(size, PLAN_PACKAGE_BYTES);
         let missing =
             std::env::temp_dir().join(format!("voxi-missing-model-{}", std::process::id()));
-        assert!(NativeRewriter::load(&missing).is_err());
-        let mut first = NativeRewriter::load_with_threads(&model_dir, 1).unwrap();
-        let mut second = NativeRewriter::load_with_threads(&model_dir, 2).unwrap();
-        let text = "find files in Downloads";
+        assert!(NativeRewriter::load_plan(&missing).is_err());
+        let mut first = NativeRewriter::load_plan_with_threads(&model_dir, 1).unwrap();
+        let mut second = NativeRewriter::load_plan_with_threads(&model_dir, 2).unwrap();
+        let text = "move PDFs from Downloads to Documents";
         assert_eq!(first.rewrite(text).unwrap(), second.rewrite(text).unwrap());
     }
 }

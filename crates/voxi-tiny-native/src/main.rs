@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
                     .map_err(|_| "invalid --threads")?
             }
             "--help" => {
-                println!("voxi-tiny-native --model-dir DIR [--threads N] < input.jsonl");
+                println!("voxi-tiny-native [--model-dir DIR] [--threads N] < input.jsonl (default directory: VOXI_PLAN_MODEL_DIR)");
                 return Ok(());
             }
             other => return Err(format!("unknown argument {other}")),
@@ -38,9 +38,11 @@ fn run() -> Result<(), String> {
     if threads == 0 || threads > 64 {
         return Err("--threads must be 1..64".into());
     }
-    let dir = model_dir.ok_or("--model-dir is required")?;
+    let dir = model_dir
+        .or_else(|| env::var_os("VOXI_PLAN_MODEL_DIR").map(PathBuf::from))
+        .ok_or("Set --model-dir or VOXI_PLAN_MODEL_DIR")?;
     let load_start = Instant::now();
-    let mut rewriter = NativeRewriter::load_with_threads(&dir, threads)
+    let mut rewriter = NativeRewriter::load_plan_with_threads(&dir, threads)
         .map_err(|e| format!("load failed: {e}"))?;
     eprintln!(
         "model_load_ms={:.3}",

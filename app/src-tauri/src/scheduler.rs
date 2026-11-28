@@ -195,13 +195,13 @@ pub struct Rule {
     pub unit: Unit,
     /// Wall-clock time for day and week repeats, kept across daylight-saving changes.
     pub time: Option<NaiveTime>,
-    /// The command without its schedule, planned again at each run.
+    /// The command without its schedule, used for approval checks and rule parsing.
     pub command: String,
     /// Folder and file choices made when the task was scheduled.
     #[serde(default)]
     pub choices: HashMap<String, PathBuf>,
-    /// Read legacy model data for compatibility. Persist and run only rule text.
-    #[serde(skip_serializing)]
+    /// The approved interpretation for a model command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_intent: Option<crate::model::Intent>,
     pub approved_version: u32,
     /// Older rules lack a record of whether a shortcut supplied the commands.
@@ -215,6 +215,7 @@ pub struct Rule {
 }
 
 pub const APPROVED_RULE_VERSION: u32 = 2;
+pub const MISSING_MODEL_INTENT: &str = "The approved model interpretation is missing. Review this task before it can run.";
 
 /// Why a repeating task saved before approvals were recorded was stopped.
 const LEGACY_UNVERIFIED: &str =
@@ -224,6 +225,7 @@ const LEGACY_UNVERIFIED: &str =
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
     Command,
+    ModelCommand,
     Shortcut {
         phrase: String,
         commands: Vec<String>,
@@ -242,6 +244,7 @@ struct SavedRule {
     command: String,
     #[serde(default)]
     choices: HashMap<String, PathBuf>,
+    #[serde(default)]
     model_intent: Option<crate::model::Intent>,
     #[serde(default)]
     modified_dates: bool,
@@ -313,7 +316,7 @@ impl Rule {
     pub fn check_approval(&self, settings: &crate::settings::Settings, command: &str) -> Result<(), String> {
         let commands = match &self.approved_source {
             Some(RuleSource::Shortcut { commands, expanded_commands, .. }) => expanded_commands.as_ref().unwrap_or(commands),
-            Some(RuleSource::Command) => std::slice::from_ref(&self.command),
+            Some(RuleSource::Command | RuleSource::ModelCommand) => std::slice::from_ref(&self.command),
             // Legacy shortcut definitions may explain a changed date or scope rule,
             // but they can never be treated as approved execution inputs.
             None => settings.find_shortcut(&self.command).map_or(std::slice::from_ref(&self.command), |s| s.commands.as_slice()),
@@ -341,7 +344,8 @@ impl Rule {
             return Err("This task was approved in a newer version of Voxi. Review it to keep this task.".into());
         }
         match &self.approved_source {
-            Some(RuleSource::Command) => Ok(()),
+            Some(RuleSource::ModelCommand) if self.model_intent.is_none() => Err(MISSING_MODEL_INTENT.into()),
+            Some(RuleSource::Command | RuleSource::ModelCommand) => Ok(()),
             Some(RuleSource::Shortcut { phrase, commands, .. })
                 if settings.shortcuts.iter().any(|s| s.phrase == *phrase && s.commands == *commands) =>
             {
@@ -1670,7 +1674,7 @@ mod tests {
                 "modelIntent": crate::model::Intent::CreateFolders { names: vec!["folder".into()], parent: None },
             });
             value.as_object_mut().unwrap().extend(old_flags.as_object().unwrap().clone());
-            let rule: Rule = serde_json::from_value(value).unwrap();
+            let rule: Rule = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(rule.approved_version, version);
             assert!(rule.model_intent.is_some());
             assert!(rule.approved_source.is_none());
@@ -1678,8 +1682,28 @@ mod tests {
             assert_eq!(saved["approvedVersion"], version);
             assert!(saved.get("modifiedDates").is_none());
             assert!(saved.get("subfolderOptIn").is_none());
-            assert!(saved.get("modelIntent").is_none());
+            assert_eq!(saved["modelIntent"], value["modelIntent"]);
         }
+    }
+
+    #[test]
+    fn model_commands_require_an_approved_interpretation() {
+        let settings = crate::settings::Settings::default();
+        let data = serde_json::json!({
+            "every": 1,
+            "unit": "days",
+            "command": "Relocate PDFs to Archive",
+            "approvedVersion": APPROVED_RULE_VERSION,
+            "approvedSource": "modelCommand",
+        });
+        let mut rule: Rule = serde_json::from_value(data).unwrap();
+        assert_eq!(rule.check_approval(&settings, &rule.command).unwrap_err(), MISSING_MODEL_INTENT);
+        assert!(serde_json::to_value(&rule).unwrap().get("modelIntent").is_none());
+        rule.model_intent = crate::parse::parse_builtin("move PDFs to Archive").ok();
+        assert!(rule.check_approval(&settings, &rule.command).is_ok());
+        let saved = serde_json::to_value(&rule).unwrap();
+        assert_eq!(saved["approvedSource"], "modelCommand");
+        assert_eq!(serde_json::from_value::<Rule>(saved).unwrap(), rule);
     }
 
     /// Repeating tasks saved before approvals were recorded are never run:

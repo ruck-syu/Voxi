@@ -25,6 +25,7 @@
 
 mod archives;
 mod chain;
+pub(crate) use chain::{CHAIN_OUTPUT, CHAIN_OUTPUTS};
 mod cleanup;
 mod dates;
 mod files;
@@ -101,6 +102,7 @@ pub enum RefusalReason {
     MultipleActions,
     InvalidConstraints,
     InvalidFolderLocation,
+    MissingChainOutputs,
     /// A clause points at "it", "the original", "the copy" and the like
     /// without a clean earlier item to bind to.
     UnresolvedReference,
@@ -116,6 +118,9 @@ impl ParseFailure {
     pub(crate) fn message(self) -> Option<&'static str> {
         match self {
             Self::HardRefusal(RefusalReason::TooLong) => Some("That command is too long."),
+            Self::HardRefusal(RefusalReason::MissingChainOutputs) => {
+                Some("Put the command that produces ‘them’ first, or name the files or folders to use.")
+            }
             Self::HardRefusal(RefusalReason::InvalidFolderLocation) => Some(
                 "Use one folder name before “in”. Quote names that contain “in”, or use a single path such as Downloads/2026/Receipts.",
             ),
@@ -203,8 +208,7 @@ static SUBFOLDERS_TAIL: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SUBFOLDER_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bsub-?folders?\b|\brecursive(?:ly)?\b").unwrap());
 
-/// Splits a trailing subfolder opt-in off normalized text: the rest, and
-/// whether (and how) it was there.
+/// Splits a subfolder opt-in off normalized text: the rest, and how it was scoped.
 pub(crate) fn split_subfolders(normalized: &str) -> (String, Subfolders) {
     match SUBFOLDERS_TAIL.captures(normalized) {
         Some(c) => {
@@ -218,8 +222,35 @@ pub(crate) fn split_subfolders(normalized: &str) -> (String, Subfolders) {
             };
             (normalized[..m.start()].to_string(), kind)
         }
-        None => (normalized.to_string(), Subfolders::None),
+        None => match scoped_subfolders(normalized) {
+            Some(core) => (core, Subfolders::Only),
+            None => (normalized.to_string(), Subfolders::None),
+        },
     }
+}
+
+/// "PDFs in Downloads' subfolders" limits the search to descendants of
+/// Downloads. Only inspect the source so destination names stay independent.
+fn scoped_subfolders(command: &str) -> Option<String> {
+    static SCOPED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^.+?\s+(?:from|in|on|inside|within|under)\s+(?P<folder>.+?)(?:'s?)?\s+sub-?folders(?:\s+only)?$").unwrap()
+    });
+    let (verb, rest) = command.split_once(' ')?;
+    let source = match verb.to_ascii_lowercase().as_str() {
+        "move" | "copy" => phrase::split_arguments(rest, &["to", "into"])?.0,
+        "delete" | "trash" | "remove" => rest,
+        _ => return None,
+    };
+    let syntax = phrase::syntax_text(source)?;
+    let base = syntax.rsplit_once(' ').filter(|(_, last)| last.eq_ignore_ascii_case("only")).map_or(syntax.as_str(), |(base, _)| base);
+    if SUBFOLDERS_TAIL.is_match(base) {
+        return None;
+    }
+    let folder = SCOPED.captures(&syntax)?.name("folder")?;
+    if phrase::starts_with_non_name_word(folder.as_str()) || phrase::bad_destination(&source[folder.range()]) {
+        return None;
+    }
+    Some(format!("{verb} {}{}", &source[..folder.end()], &rest[source.len()..]))
 }
 
 /// True when a command's unquoted words name subfolders or recursion, which

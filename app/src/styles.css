@@ -1137,6 +1137,7 @@ fieldset.tab-panel {
 .row .link.remove { margin-top: 0; flex-shrink: 0; }
 .row.updates { flex-wrap: wrap; }
 .row.updates .update-status { flex-basis: 100%; padding: 0 0 2px 40px; }
+.local-model-path { overflow-wrap: anywhere; }
 
 .pill {
   display: inline-flex;

@@ -66,7 +66,21 @@ export type Shortcut = { phrase: string; commands: string[] };
 export type Nickname = { name: string; path: string };
 
 /** `excludedFolders` sit inside allowed ones; the deepest matching folder wins. */
-export type Settings = { hotkey: string; extraFolders: string[]; excludedFolders: string[]; startAtLogin: boolean; showMenuBarIcon: boolean; onboarded: boolean; ranFirstCommand: boolean; shortcuts: Shortcut[]; nicknames: Nickname[] };
+export type Settings = { hotkey: string; extraFolders: string[]; excludedFolders: string[]; startAtLogin: boolean; showMenuBarIcon: boolean; localModelEnabled: boolean; onboarded: boolean; ranFirstCommand: boolean; shortcuts: Shortcut[]; nicknames: Nickname[] };
+
+export type LocalModelStatus = {
+  installed: boolean;
+  source: "none" | "downloaded" | "env";
+  packageId: string;
+  sizeBytes: number;
+  path: string | null;
+};
+
+export type LocalModelProgress = {
+  file: string;
+  done: number;
+  total: number;
+};
 /** "This was wrong" reports, saved only on this Mac. */
 export type Reports = { count: number; path: string };
 export type CommandRequestResult = { status: "sent" | "rate_limited" } | { status: "failed"; message: string };
@@ -121,6 +135,9 @@ export const api = {
   rememberFolder: (name: string, path: string) => invoke<Settings>("remember_folder", { name, path }),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  localModelStatus: () => invoke<LocalModelStatus>("local_model_status"),
+  downloadLocalModel: () => invoke<LocalModelStatus>("download_local_model"),
+  removeLocalModel: () => invoke<LocalModelStatus>("remove_local_model"),
   allowedFolders: () => invoke<string[]>("allowed_folders"),
   requestFolderAccess: () => invoke<FolderAccess[]>("request_folder_access"),
   openPrivacySettings: () => invoke<void>("open_privacy_settings"),

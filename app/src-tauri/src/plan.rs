@@ -1534,13 +1534,31 @@ impl<'a> Planner<'a> {
     fn sort_files(&mut self, paths: &[PathBuf], folder: Option<&Path>, by_type: bool) -> Result<usize, Stop> {
         let mut left = 0;
         let mut moved = 0;
+        let mut hidden = 0;
+        let mut already = 0;
         for p in paths {
             self.check(p)?;
+            // Folder sorts never see these; a Finder selection can include them
+            // when hidden files are shown.
+            if fsx::is_hidden_or_internal(p) {
+                hidden += 1;
+                continue;
+            }
             let dir = folder.or_else(|| p.parent()).ok_or_else(|| Stop::Problem("The file has no parent folder.".into()))?;
             let sorted_name = file_name(dir);
             let sub = if by_type {
-                match type_folder(p, &sorted_name) {
-                    Some(s) => s,
+                match type_category(p) {
+                    // A selected file already inside its category folder stays put,
+                    // so sorting twice never nests "Images/Image files/…".
+                    Some((name, alternate))
+                        if folder.is_none()
+                            && !self.roots.is_root(dir)
+                            && (sorted_name.eq_ignore_ascii_case(name) || sorted_name.eq_ignore_ascii_case(alternate)) =>
+                    {
+                        already += 1;
+                        continue;
+                    }
+                    Some((name, alternate)) => category(name, alternate, &sorted_name),
                     None => {
                         left += 1;
                         continue;
@@ -1555,6 +1573,10 @@ impl<'a> Planner<'a> {
                     }
                 }
             };
+            if folder.is_none() && sorted_name == sub {
+                already += 1;
+                continue;
+            }
             let dest = dir.join(&sub);
             // A category folder must never lead (say, through a symlink) into
             // Voxi's trash, a hidden folder or a macOS package.
@@ -1574,6 +1596,12 @@ impl<'a> Planner<'a> {
         }
         if left > 0 {
             self.warnings.push(format!("{left} {} with no matching group stay where they are.", plural(left, "file", "files")));
+        }
+        if already > 0 {
+            self.warnings.push(format!("{already} {} already sorted.", plural(already, "file is", "files are")));
+        }
+        if hidden > 0 {
+            self.warnings.push(format!("{hidden} hidden {} left alone.", plural(hidden, "file", "files")));
         }
         Ok(moved)
     }
@@ -2078,16 +2106,18 @@ fn is_screenshot(p: &Path) -> bool {
 /// The category folder a file belongs in. If that name would match the folder
 /// being sorted (case-insensitively) — sorting `~/Documents` would otherwise
 /// create `~/Documents/Documents` — use a short, distinct name instead.
-fn type_folder(p: &Path, sorted_name: &str) -> Option<String> {
+/// The category folder name for a file's type, and the alternate used when the
+/// folder being sorted already has that name.
+fn type_category(p: &Path) -> Option<(&'static str, &'static str)> {
     let e = ext_of(p);
     Some(match e.as_str() {
-        "pdf" => category("PDFs", "PDF files", sorted_name),
-        _ if is_ext(&e, IMAGE_EXTS) => category("Images", "Image files", sorted_name),
-        _ if is_ext(&e, VIDEO_EXTS) => category("Videos", "Video files", sorted_name),
-        _ if is_ext(&e, DOC_EXTS) => category("Documents", "Document files", sorted_name),
-        _ if is_ext(&e, ARCHIVE_EXTS) => category("Archives", "Archive files", sorted_name),
-        _ if is_ext(&e, INSTALLER_EXTS) => category("Installers", "Installer files", sorted_name),
-        _ if is_ext(&e, AUDIO_EXTS) => category("Audio", "Audio files", sorted_name),
+        "pdf" => ("PDFs", "PDF files"),
+        _ if is_ext(&e, IMAGE_EXTS) => ("Images", "Image files"),
+        _ if is_ext(&e, VIDEO_EXTS) => ("Videos", "Video files"),
+        _ if is_ext(&e, DOC_EXTS) => ("Documents", "Document files"),
+        _ if is_ext(&e, ARCHIVE_EXTS) => ("Archives", "Archive files"),
+        _ if is_ext(&e, INSTALLER_EXTS) => ("Installers", "Installer files"),
+        _ if is_ext(&e, AUDIO_EXTS) => ("Audio", "Audio files"),
         _ => return None,
     })
 }

@@ -468,6 +468,49 @@ fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
 }
 
 #[test]
+fn sort_finder_selection_leaves_sorted_and_hidden_files_alone() {
+    // Neon review of issue #29: re-sorting must not nest "Images/Image files",
+    // and dotfiles shown in Finder must not be moved.
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let trip = roots.downloads().join("Trip");
+    fs::create_dir_all(trip.join("Images")).unwrap();
+    let sorted = trip.join("Images/beach.jpg");
+    let hidden = trip.join(".DS_Store");
+    let hidden_photo = trip.join(".photo.jpg");
+    let ticket = trip.join("ticket.pdf");
+    for path in [&sorted, &hidden, &hidden_photo, &ticket] {
+        fs::write(path, b"demo").unwrap();
+    }
+    let (paths, _) =
+        crate::finder_selection::accept(roots, vec![sorted.clone(), hidden.clone(), hidden_photo.clone(), ticket.clone()]).unwrap();
+    let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let (intent, _) = crate::scope::prepare("sort by type", Some(&snapshot)).unwrap();
+    let planned = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap();
+    let Planned::Steps { actions, warnings, .. } = planned else { panic!("expected a sort preview") };
+    assert_eq!(
+        actions,
+        [Action::CreateFolder { path: trip.join("PDFs") }, Action::Move { from: ticket, to: trip.join("PDFs/ticket.pdf") }]
+    );
+    assert!(warnings.iter().any(|w| w.contains("1 file is already sorted")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("2 hidden files left alone")), "{warnings:?}");
+
+    // A file already in its month folder stays put too.
+    let in_month = trip.join("pending.jpg");
+    fs::write(&in_month, b"demo").unwrap();
+    let month = trip.join(created(&in_month).unwrap().format("%Y-%m").to_string());
+    fs::create_dir_all(&month).unwrap();
+    fs::rename(&in_month, month.join("pending.jpg")).unwrap();
+    let (paths, _) = crate::finder_selection::accept(roots, vec![month.join("pending.jpg")]).unwrap();
+    let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+    let (intent, _) = crate::scope::prepare("sort by month", Some(&snapshot)).unwrap();
+    let planned = Planner::new(roots, &choices).with_scope(Some(snapshot)).plan(&intent, &history);
+    assert!(!matches!(planned, Ok(Planned::Steps { ref actions, .. }) if !actions.is_empty()), "month sort nested a sorted file");
+}
+
+#[test]
 fn zip_with_named_filter_archives_only_matching_files() {
     let fixture = MessyMac::new();
     let roots = fixture.roots();

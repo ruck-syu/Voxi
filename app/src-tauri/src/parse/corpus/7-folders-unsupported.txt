@@ -19,6 +19,16 @@ sort by month => {"intent":"sort_selection_by_month"}
 sort the selected files by month => {"intent":"sort_selection_by_month"}
 sort "These" by type => {"intent":"sort_by_type","folder":"These"}
 sort these by type including subfolders => !hard
+sort the files by type => {"intent":"sort_selection_by_type"}
+sort all files by type => {"intent":"sort_selection_by_type"}
+sort my selection by type => {"intent":"sort_selection_by_type"}
+sort the selected by type => {"intent":"sort_selection_by_type"}
+sort the results by month => {"intent":"sort_selection_by_month"}
+sort everything by type => {"intent":"sort_selection_by_type"}
+sort highlighted files by type => {"intent":"sort_selection_by_type"}
+sort "Files" by type => {"intent":"sort_by_type","folder":"Files"}
+sort selected photos by type => !miss
+sort these photos by type => !miss
 sort Pictures by year => !miss
 sort my Desktop by date => {"intent":"sort_by_month","folder":"Desktop"}
 

@@ -9,8 +9,15 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static LIST_SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*,\s*(?:and\s+)?|\s+and\s+").unwrap());
-static SELECTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^(?:them|(?:these|those)(?:\s+(?:files|items))?|(?:the\s+)?selected\s+(?:files|items))$").unwrap());
+/// Words that point at the Finder selection or result list, never a folder.
+/// Quoted names (`sort "Files" by type`) stay literal folders.
+static SELECTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:all|(?:all\s+(?:of\s+)?)?(?:(?:the|my)\s+)?(?:them|these|those|everything|selection|selected|chosen|highlighted|(?:(?:these|those|selected|chosen|highlighted|listed)\s+)?(?:files|items|results)))$").unwrap()
+});
+/// A typed selection such as "selected photos": not a folder name, and not
+/// supported as a type filter, so it misses instead of sorting a folder.
+static TYPED_SELECTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(?:the|my)\s+)?(?:these|those|selected|chosen|highlighted|listed)\s+\S+$").unwrap());
 
 fn list_name(text: &str) -> String {
     let text = text.trim();
@@ -139,6 +146,9 @@ pub fn patterns() -> Vec<Pattern> {
                         Ok(Intent::SortSelectionByType)
                     });
                 };
+                if TYPED_SELECTION.is_match(raw) {
+                    return None;
+                }
                 let folder = match folder_target(raw) {
                     Ok(folder) => folder?,
                     Err(reason) => return Some(Err(reason)),

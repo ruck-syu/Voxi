@@ -691,8 +691,8 @@ fn use_rule_schedule(
     Ok(value)
 }
 
-type InterpretPlan<'a> =
-    dyn Fn(&str, &search::Control, chrono::DateTime<chrono::Local>) -> Result<Option<plan_model::Interpreted>, String> + 'a;
+type InterpretPlan<'a> = dyn Fn(&str, &search::Control, chrono::DateTime<chrono::Local>) -> Result<Option<plan_model::Interpreted>, plan_model::InterpretError>
+    + 'a;
 
 struct ModelRouting<'a> {
     enabled: bool,
@@ -874,11 +874,20 @@ fn plan_input_routed(
     let interpreted = {
         let grammar_miss = matches!(classified, Err(parse::ParseFailure::GrammarMiss));
         if can_ask_model && (!model_fallback || grammar_miss) && plan_model::eligible(classified) {
-            match (model.interpret)(&text, control, now)
-                .and_then(|value| value.map(|value| use_rule_schedule(value, found, &text)).transpose())
-            {
+            match (model.interpret)(&text, control, now).and_then(|value| {
+                value.map(|value| use_rule_schedule(value, found, &text).map_err(plan_model::InterpretError::Problem)).transpose()
+            }) {
                 Ok(value) => value,
-                Err(message) if rule_intent.is_none() => return Outcome::Problem { message },
+                Err(_) if control.is_cancelled() => return Outcome::Problem { message: "Search cancelled.".into() },
+                Err(plan_model::InterpretError::Problem(message)) if rule_intent.is_none() => return Outcome::Problem { message },
+                // A decode failure only means the model couldn't read this
+                // command; it shows as not understood, not a raw model error.
+                Err(plan_model::InterpretError::Declined(message)) => {
+                    if rule_intent.is_none() {
+                        eprintln!("Voxi: local model declined: {message}");
+                    }
+                    None
+                }
                 Err(_) => None,
             }
         } else {

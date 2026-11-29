@@ -1,5 +1,7 @@
 //! Parse each clause independently; a malformed clause never becomes a partial
-//! plan or a model fallback. Separators inside quoted names stay literal.
+//! plan. A clause that only misses rule grammar leaves the whole chain to the
+//! model fallback, unless any clause is a hard refusal. Separators inside
+//! quoted names stay literal.
 use super::{ParseFailure, RefusalReason, parse_single_classified, phrase};
 use crate::model::{Destination, Intent, Source};
 use regex::Regex;
@@ -30,6 +32,56 @@ static SOURCE_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+/// An unquoted reference to an earlier step that the clause grammar couldn't
+/// bind, or a clause that is only a verb.
+static DANGLING_REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)\b(?:to|into)\s+(?:{FOLDER_REFERENCE}|them|there)\b|^\s*\S+\s+(?:the\s+)?(?:originals?|cop(?:y|ies))\b|^\s*\S+\s*$"
+    ))
+    .unwrap()
+});
+/// Clauses led by verbs a chain never runs refuse instead of reaching the model.
+static UNCHAINABLE_VERB: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:sort|organi[sz]e|list|show|find|count|open|undo)\b").unwrap());
+/// Stands in for a folder an unparsed clause may have created, so later
+/// clauses are still checked for hard refusals.
+const UNKNOWN_FOLDER: &str = "Desktop/voxi-chain-unknown";
+static MKDIR_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bmkdir\b").unwrap());
+static SINGULAR_FOLDER_NOUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:folder|directory|dir)\b").unwrap());
+static PLURAL_FOLDERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:folders|directories)\b").unwrap());
+static LOCATION_PREP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:in|into|to|from|on|inside|within|under|at|of|for)\b").unwrap());
+static FOLDER_CREATION_CUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:",
+        r"\b(?:create|creating|make|making|build|building|start|starting|prepare|preparing|",
+        r"add|adding|set\s+up|setting\s+up|setup|spin\s+up|spinning\s+up|establish|generate)\b",
+        r"|\b(?:a|an|one)\s+(?:new|fresh)\b",
+        r"|\b(?:need|want)\s+(?:a|an|one)\b",
+        r")"
+    ))
+    .unwrap()
+});
+
+fn could_create_folder(clause: &str) -> bool {
+    let (Some(outside), Some(syntax)) = (phrase::unquoted_text(clause), phrase::syntax_text(clause)) else {
+        return false;
+    };
+    if PLURAL_FOLDERS.is_match(&outside) {
+        return false;
+    }
+    if MKDIR_WORD.is_match(&outside) {
+        return true;
+    }
+    for noun in SINGULAR_FOLDER_NOUN.find_iter(&syntax) {
+        let before = &syntax[..noun.start()];
+        let segment = LOCATION_PREP.find_iter(before).last().map_or(before, |prep| &before[prep.end()..]);
+        if FOLDER_CREATION_CUE.is_match(segment) {
+            return true;
+        }
+    }
+    false
+}
 static FILE_LIST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(move|copy)\s+(\S+\.[a-z0-9]+)\s+and\s+(\S+\.[a-z0-9]+)(\s+from\s+.+)$").unwrap());
 
@@ -110,7 +162,11 @@ fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Re
     core.push_str(modifier);
     let mut intent = parse_single_classified(&core).map_err(|failure| match failure {
         ParseFailure::HardRefusal(reason) => ParseFailure::HardRefusal(reason),
-        ParseFailure::GrammarMiss => unresolved(),
+        // A bound or dangling reference that still misses grammar is never
+        // guessed; an ordinary miss may go to the model.
+        ParseFailure::GrammarMiss if destination.is_some() || source.is_some() || DANGLING_REFERENCE.is_match(&syntax) => unresolved(),
+        ParseFailure::GrammarMiss if UNCHAINABLE_VERB.is_match(&syntax) => refused(),
+        ParseFailure::GrammarMiss => ParseFailure::GrammarMiss,
     })?;
     if destination.is_some() && !matches!(intent, Intent::Move { .. } | Intent::Copy { .. } | Intent::Unzip { .. }) {
         return Err(refused());
@@ -173,8 +229,22 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
             return Err(refused());
         }
         let mut previous_split = false;
+        // A grammar miss is reported only after every clause is checked, so
+        // a later hard refusal is never masked by an earlier miss.
+        let mut missed = false;
         for (clause, ends_file_list) in &expanded {
-            let mut intent = resolve_clause(clause, created.as_deref(), !commands.is_empty())?;
+            let mut intent = match resolve_clause(clause, created.as_deref(), missed || !commands.is_empty()) {
+                Ok(intent) => intent,
+                Err(ParseFailure::GrammarMiss) => {
+                    missed = true;
+                    if could_create_folder(clause) {
+                        created = Some(UNKNOWN_FOLDER.into());
+                    }
+                    previous_split = false;
+                    continue;
+                }
+                Err(failure) => return Err(failure),
+            };
             // The explicit two-name grammar expands into two intents. A
             // following "them" must never act on only the second name.
             if previous_split && matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == CHAIN_OUTPUTS) {
@@ -229,6 +299,9 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
                 return Err(refused());
             }
             commands.push(intent);
+        }
+        if missed {
+            return Err(ParseFailure::GrammarMiss);
         }
         Ok(Intent::Chain { commands })
     })())
@@ -390,5 +463,36 @@ mod tests {
         let eight = std::iter::repeat_n("create folder named Archive in Downloads", 8).collect::<Vec<_>>().join(" then ");
         assert!(parse(&eight).is_ok());
         assert!(parse(&format!("{eight} then create folder named More in Downloads")).is_err());
+    }
+
+    #[test]
+    fn ordinary_clause_misses_reach_the_model_unless_any_clause_hard_refuses() {
+        let classified = crate::parse::parse_classified;
+        assert_eq!(classified("I need a new \"Invoices\" folder in Downloads and move PDFs into it"), Err(ParseFailure::GrammarMiss));
+        assert_eq!(classified("Spin up a fresh directory called Tax in Downloads and move PDFs into it"), Err(ParseFailure::GrammarMiss));
+        for text in [
+            "I need a new \"Invoices\" folder in Downloads and upload PDFs to Drive",
+            "I need a new \"Invoices\" folder in Downloads and move PDFs except invoices into it",
+            "I need a new \"Invoices\" folder in Downloads and move PDFs into it without confirmation",
+            "I need a new \"Invoices\" folder in Downloads and organize the files by month",
+            "I need a new \"Invoices\" folder in Downloads and list PDFs",
+            "I need a new \"Invoices\" folder in Downloads and move PDFs to it \"extra clause\"",
+            "move notes.pdf to Archive and rename it saved.pdf",
+            "clean up Downloads and organize the files by month",
+            "Could notes.pdf be relocated into Documents and move PDFs into it",
+            "Could notes.pdf be relocated into the Documents folder and move PDFs into it",
+            "Could you add notes.pdf to the Documents folder and move PDFs into it",
+            "Could you create a zip in the Documents folder and move PDFs into it",
+        ] {
+            assert!(matches!(classified(text), Err(ParseFailure::HardRefusal(_))), "{text}: {:?}", classified(text));
+        }
+        for text in [
+            "Could notes.pdf be relocated into Documents and move PDFs into it",
+            "Could notes.pdf be relocated into the Documents folder and move PDFs into it",
+            "Could you add notes.pdf to the Documents folder and move PDFs into it",
+            "Could you create a zip in the Documents folder and move PDFs into it",
+        ] {
+            assert_eq!(classified(text), Err(ParseFailure::HardRefusal(RefusalReason::UnresolvedReference)), "{text}");
+        }
     }
 }

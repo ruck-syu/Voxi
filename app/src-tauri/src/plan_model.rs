@@ -30,6 +30,7 @@ const PACKAGE_URL: &str = "https://github.com/ruck-syu/Voxi/releases/download/vo
 static ALIAS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*~\s*(\d+)\s*~\s*$").unwrap());
 static EMBEDDED_ALIAS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"~\s*\d+\s*~").unwrap());
 
+#[derive(Debug)]
 pub struct Interpreted {
     pub intent: Intent,
     pub when: Option<scheduler::When>,
@@ -195,6 +196,7 @@ impl RoutingMode {
 /// Whole-word, case-insensitive search in an already-lowercased haystack.
 /// Boundaries are word characters (alphanumeric or `_`), so `rm` won't match
 /// inside `arm` and `del` won't match inside `delet`.
+#[cfg(test)]
 fn contains_word(lower: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
@@ -272,39 +274,54 @@ pub fn eligible(classified: Result<&Intent, parse::ParseFailure>) -> bool {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterpretError {
+    Problem(String),
+    Declined(String),
+}
+
 /// Compile the model schedule using the same instant as the caller's scheduler.
 pub fn interpret_at(
     text: &str,
     model_dir: &Path,
     cancelled: impl Fn() -> bool,
     now: DateTime<Local>,
-) -> Result<Option<Interpreted>, String> {
-    let prepared = Prepared::new(text)?;
+) -> Result<Option<Interpreted>, InterpretError> {
+    let prepared = Prepared::new(text).map_err(InterpretError::Problem)?;
     if cancelled() {
-        return Err("Search cancelled.".into());
+        return Err(InterpretError::Problem("Search cancelled.".into()));
     }
     let raw = {
-        let mut slot = MODEL.lock().map_err(|_| "The model worker is unavailable.".to_string())?;
+        let mut slot = MODEL.lock().map_err(|_| InterpretError::Problem("The model worker is unavailable.".to_string()))?;
         if cancelled() {
-            return Err("Search cancelled.".into());
+            return Err(InterpretError::Problem("Search cancelled.".into()));
         }
         let model = get_or_load(&mut slot, model_dir, |dir| {
             load_from_dir(dir, "plan model", PLAN_PACKAGE_ID, |dir| NativeRewriter::load_plan(dir))
-        })?;
+        })
+        .map_err(InterpretError::Problem)?;
         if cancelled() {
-            return Err("Search cancelled.".into());
+            return Err(InterpretError::Problem("Search cancelled.".into()));
         }
-        model.rewrite(&prepared.input).map_err(|e| e.to_string())?
+        model.rewrite(&prepared.input).map_err(|error| match error {
+            voxi_tiny_native::NativeError::InvalidInput(_)
+            | voxi_tiny_native::NativeError::InputTooLong { .. }
+            | voxi_tiny_native::NativeError::NoEos => InterpretError::Declined(error.to_string()),
+            voxi_tiny_native::NativeError::PackageMismatch { .. } | voxi_tiny_native::NativeError::Model(_) => {
+                InterpretError::Problem(error.to_string())
+            }
+        })?
     };
     if cancelled() {
-        return Err("Search cancelled.".into());
+        return Err(InterpretError::Problem("Search cancelled.".into()));
     }
     eprintln!("Voxi: structured plan inference completed");
-    prepared.finish(&raw, text, now)
+    prepared.finish(&raw, text, now).map_err(InterpretError::Declined)
 }
 
 /// A name the model typed itself (not a quoted binding) must still appear as a
 /// whole word or phrase in what the user wrote, ignoring case.
+#[cfg(test)]
 fn literal_in_text(needle: &str, text: &str) -> bool {
     if needle.is_empty() {
         return false;
@@ -356,9 +373,54 @@ fn original_spelling(value: &str, original: &str) -> Option<String> {
     None
 }
 
+pub(crate) struct NormalizedSegment {
+    normalized: String,
+    char_spans: Vec<(usize, usize)>,
+}
+
+/// Dictation punctuation the tokenizer has no pieces for, folded to ASCII in
+/// unquoted text only, recording original byte spans per normalized character.
+/// Quoted names reach the model as aliases, unchanged.
+fn dictation_segment(original_base: usize, segment: &str) -> NormalizedSegment {
+    let mut normalized = String::with_capacity(segment.len());
+    let mut char_spans = Vec::with_capacity(segment.len());
+    for (rel_byte, ch) in segment.char_indices() {
+        let orig_start = original_base + rel_byte;
+        let orig_end = orig_start + ch.len_utf8();
+        match ch {
+            '’' | '‘' => {
+                normalized.push('\'');
+                char_spans.push((orig_start, orig_end));
+            }
+            '–' | '—' => {
+                normalized.push('-');
+                char_spans.push((orig_start, orig_end));
+            }
+            '…' => {
+                normalized.push_str("...");
+                char_spans.extend([(orig_start, orig_end); 3]);
+            }
+            c if c.is_whitespace() => {
+                if !normalized.ends_with(' ') {
+                    normalized.push(' ');
+                    char_spans.push((orig_start, orig_end));
+                } else if let Some(last) = char_spans.last_mut() {
+                    last.1 = orig_end;
+                }
+            }
+            c => {
+                normalized.push(c);
+                char_spans.push((orig_start, orig_end));
+            }
+        }
+    }
+    NormalizedSegment { normalized, char_spans }
+}
+
 pub(crate) struct Prepared {
     input: String,
     bindings: Vec<(String, String)>,
+    unquoted: Vec<NormalizedSegment>,
 }
 impl Prepared {
     pub(crate) fn new(text: &str) -> Result<Self, String> {
@@ -368,6 +430,7 @@ impl Prepared {
         let spans = quoted_spans(text)?;
         let mut input = String::new();
         let mut bindings: Vec<(String, String)> = Vec::new();
+        let mut unquoted = Vec::new();
         let (mut end, mut number) = (0, 0);
         for (start, stop, value) in spans {
             let alias = match bindings.iter().find(|(_, existing)| *existing == value) {
@@ -382,12 +445,61 @@ impl Prepared {
                     alias
                 }
             };
-            input.push_str(&text[end..start]);
+            let segment = dictation_segment(end, &text[end..start]);
+            input.push_str(&segment.normalized);
+            unquoted.push(segment);
             input.push_str(&serde_json::to_string(&alias).unwrap());
             end = stop;
         }
-        input.push_str(&text[end..]);
-        Ok(Self { input, bindings })
+        let tail = dictation_segment(end, &text[end..]);
+        input.push_str(&tail.normalized);
+        unquoted.push(tail);
+        Ok(Self { input, bindings, unquoted })
+    }
+
+    fn resolve_normalized_literal(&self, value: &str, original: &str) -> Option<String> {
+        let folded = value.to_lowercase();
+        if folded.is_empty() {
+            return None;
+        }
+        let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let mut found: HashSet<&str> = HashSet::new();
+        for seg in &self.unquoted {
+            let mut lower = String::with_capacity(seg.normalized.len());
+            let mut char_at: Vec<Option<usize>> = Vec::with_capacity(seg.normalized.len() + 1);
+            for (char_idx, ch) in seg.normalized.chars().enumerate() {
+                char_at.push(Some(char_idx));
+                let before = lower.len();
+                for lc in ch.to_lowercase() {
+                    lower.push(lc);
+                }
+                for _ in 1..(lower.len() - before) {
+                    char_at.push(None);
+                }
+            }
+            char_at.push(Some(seg.char_spans.len()));
+
+            let mut from = 0;
+            while let Some(offset) = lower[from..].find(&folded) {
+                let start = from + offset;
+                let end = start + folded.len();
+                if let (Some(char_start), Some(char_end)) = (char_at[start], char_at[end])
+                    && char_start < char_end
+                {
+                    let splits_start = char_start > 0 && seg.char_spans[char_start - 1] == seg.char_spans[char_start];
+                    let splits_end = char_end < seg.char_spans.len() && seg.char_spans[char_end - 1] == seg.char_spans[char_end];
+                    if !splits_start && !splits_end {
+                        let orig_start = seg.char_spans[char_start].0;
+                        let orig_end = seg.char_spans[char_end - 1].1;
+                        if boundary(original[..orig_start].chars().next_back()) && boundary(original[orig_end..].chars().next()) {
+                            found.insert(&original[orig_start..orig_end]);
+                        }
+                    }
+                }
+                from = start + lower[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        if found.len() == 1 { found.into_iter().next().map(str::to_string) } else { None }
     }
 
     fn literal(&self, value: &Value, used: &mut HashSet<String>, original: &str) -> Result<String, String> {
@@ -401,10 +513,9 @@ impl Prepared {
             if EMBEDDED_ALIAS.is_match(value) {
                 return Err("The model changed a name reference.".into());
             }
-            if !literal_in_text(value, original) {
-                return Err("The model changed a name you typed.".into());
-            }
-            original_spelling(value, original).ok_or_else(|| "The model changed a name you typed.".to_string())?
+            original_spelling(value, original)
+                .or_else(|| self.resolve_normalized_literal(value, original))
+                .ok_or_else(|| "The model changed a name you typed.".to_string())?
         };
         if restored.trim().is_empty()
             || restored.chars().count() > 256
@@ -876,6 +987,92 @@ mod tests {
         assert_eq!(p.bindings, vec![("~0~".into(), "James's".into())]);
     }
     #[test]
+    fn unquoted_dictation_punctuation_normalizes_and_quoted_text_stays_exact() {
+        let text = "move Sam’s PDFs\u{a0}from Downloads – now… to “Café — Été’s…” — please\t\n soon";
+        let p = Prepared::new(text).unwrap();
+        assert_eq!(p.input, "move Sam's PDFs from Downloads - now... to \"~0~\" - please soon");
+        assert_eq!(p.bindings, vec![("~0~".into(), "Café — Été’s…".into())]);
+        assert!(p.input.is_ascii());
+        let p = Prepared::new("rename ‘a’ to “b\u{a0}c”").unwrap();
+        assert_eq!(p.input, "rename \"~0~\" to \"~1~\"");
+        assert_eq!(p.bindings[1].1, "b\u{a0}c");
+    }
+
+    #[test]
+    fn normalized_unquoted_literals_recover_original_spelling_unless_ambiguous() {
+        let now = Local::now();
+        // Unquoted em-dash normalizes to ASCII hyphen for the model and maps back cleanly.
+        let text = "rename Q1—Q2.pdf in Downloads to final.pdf";
+        let p = Prepared::new(text).unwrap();
+        assert_eq!(p.input, "rename Q1-Q2.pdf in Downloads to final.pdf");
+        let raw = r#"["plan",[["rename","Q1-Q2.pdf","Downloads","final.pdf"]],null]"#;
+        let out = p.finish(raw, text, now).unwrap().unwrap();
+        assert_eq!(
+            out.intent,
+            Intent::Rename {
+                src: Source::Item { name: "Q1—Q2.pdf".into(), folder: Some("Downloads".into()) },
+                new_name: "final.pdf".into()
+            }
+        );
+
+        // Exact ASCII spelling in the command wins over normalized variants.
+        let mixed = "rename Q1-Q2.pdf in Downloads to Q1—Q2.pdf";
+        let p = Prepared::new(mixed).unwrap();
+        let raw_mixed = r#"["plan",[["rename","Q1-Q2.pdf","Downloads","Q1-Q2.pdf"]],null]"#;
+        let out_mixed = p.finish(raw_mixed, mixed, now).unwrap().unwrap();
+        assert_eq!(
+            out_mixed.intent,
+            Intent::Rename {
+                src: Source::Item { name: "Q1-Q2.pdf".into(), folder: Some("Downloads".into()) },
+                new_name: "Q1-Q2.pdf".into()
+            }
+        );
+
+        // Two distinct normalized spellings without an exact match stay ambiguous and refuse.
+        let both = "rename Q1–Q2.pdf in Downloads to Q1—Q2.pdf";
+        let p = Prepared::new(both).unwrap();
+        assert!(p.finish(raw, both, now).is_err());
+
+        // Quoted non-ASCII punctuation must never match via unquoted fallback if the model drops its alias.
+        let quoted = r#"rename "Q1—Q2.pdf" in Downloads to final.pdf"#;
+        let p = Prepared::new(quoted).unwrap();
+        assert!(p.finish(raw, quoted, now).is_err());
+
+        // A partial match inside a multi-char expansion ('.' inside '…') must not match.
+        let ellipsis = "rename notes…pdf in Downloads to final.pdf";
+        let p = Prepared::new(ellipsis).unwrap();
+        let raw_dot = r#"["plan",[["rename",".","Downloads","final.pdf"]],null]"#;
+        assert!(p.finish(raw_dot, ellipsis, now).is_err());
+    }
+
+    #[test]
+    fn decode_failures_decline_while_user_and_load_errors_stay_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in PLAN_FILES {
+            fs::write(dir.path().join(file), b"corrupt").unwrap();
+        }
+        let err = interpret_at("copy PDFs from Downloads to Documents", dir.path(), || false, Local::now()).unwrap_err();
+        assert!(matches!(err, InterpretError::Problem(_)), "{err:?}");
+        let unclosed = interpret_at("move \"unclosed to Documents", dir.path(), || false, Local::now()).unwrap_err();
+        assert_eq!(unclosed, InterpretError::Problem("Close the quotation marks first.".into()));
+        let cancelled = interpret_at("copy PDFs from Downloads to Documents", dir.path(), || true, Local::now()).unwrap_err();
+        assert_eq!(cancelled, InterpretError::Problem("Search cancelled.".into()));
+
+        let p = Prepared::new("copy PDFs from Downloads to Documents").unwrap();
+        let original = "copy PDFs from Downloads to Documents";
+        for raw in [
+            "not json",
+            r#"["plan",[["copy","pdfs","Downloads","Elsewhere"]],null]"#,
+            r#"["plan",[["zip","pdfs"]],null]"#,
+            r#"["plan",[["copy","pdfs","Downloads","Documents"]],["repeat",2,"hours","09:00"]]"#,
+            r#"["plan",[["copy","pdfs","Downloads","Documents"]],["repeat",5,"minutes",null]]"#,
+        ] {
+            let err = p.finish(raw, original, Local::now()).map_err(InterpretError::Declined).unwrap_err();
+            assert!(matches!(err, InterpretError::Declined(_)), "{raw}: {err:?}");
+        }
+    }
+
+    #[test]
     fn double_quoted_spans_bind_raw_text() {
         let p = Prepared::new(r#"move "a\nb.pdf" to Archive"#).unwrap();
         assert_eq!(p.bindings, vec![("~0~".into(), r"a\nb.pdf".into())]);
@@ -1050,7 +1247,7 @@ mod tests {
                     }
                 }
                 let wire = serde_json::json!(["plan", steps, target["schedule"]]).to_string();
-                Prepared { input: String::new(), bindings: vec![] }.finish(&wire, text, now).unwrap()
+                Prepared { input: String::new(), bindings: vec![], unquoted: vec![] }.finish(&wire, text, now).unwrap()
             };
             let accepted = matches!(&actual, Ok(Some(_)));
             let correct = match (&actual, &expected) {

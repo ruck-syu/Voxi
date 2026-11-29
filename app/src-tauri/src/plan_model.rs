@@ -36,16 +36,6 @@ pub struct Interpreted {
     pub when: Option<scheduler::When>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalModelStatus {
-    pub installed: bool,
-    pub source: &'static str,
-    pub package_id: &'static str,
-    pub size_bytes: u64,
-    pub path: Option<String>,
-}
-
 fn downloaded_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join(PLAN_PACKAGE_ID)
 }
@@ -62,16 +52,7 @@ fn resolve(data_dir: &Path, env_dir: Option<OsString>) -> Option<(PathBuf, &'sta
     PLAN_FILES.iter().all(|name| dir.join(name).is_file()).then_some((dir, "downloaded"))
 }
 
-pub fn status(data_dir: &Path) -> LocalModelStatus {
-    status_for(resolved_dir(data_dir))
-}
-
-fn status_for(resolved: Option<(PathBuf, &'static str)>) -> LocalModelStatus {
-    let (path, source) = resolved.map_or((None, "none"), |(dir, source)| (Some(dir.to_string_lossy().into_owned()), source));
-    LocalModelStatus { installed: path.is_some(), source, package_id: PLAN_PACKAGE_ID, size_bytes: PLAN_PACKAGE_BYTES, path }
-}
-
-pub fn clear_cache() {
+fn clear_cache() {
     if let Ok(mut slot) = MODEL.lock() {
         *slot = None;
     }
@@ -94,7 +75,14 @@ impl Drop for InstallGuard {
     }
 }
 
-pub async fn download(data_dir: &Path, on_progress: impl Fn(&str, u64, u64)) -> Result<LocalModelStatus, String> {
+pub async fn ensure_installed(data_dir: &Path) -> Result<&'static str, String> {
+    if let Some((_, source)) = resolved_dir(data_dir) {
+        return Ok(source);
+    }
+    download(data_dir, |_, _, _| {}).await
+}
+
+async fn download(data_dir: &Path, on_progress: impl Fn(&str, u64, u64)) -> Result<&'static str, String> {
     let base_url = std::env::var("VOXI_PLAN_MODEL_URL").ok().filter(|url| !url.trim().is_empty()).unwrap_or_else(|| PACKAGE_URL.into());
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
@@ -103,15 +91,39 @@ pub async fn download(data_dir: &Path, on_progress: impl Fn(&str, u64, u64)) -> 
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|error| error.to_string())?;
-    download_from_base(data_dir, base_url.trim(), &client, on_progress).await
+    ensure_installed_from_base(
+        data_dir,
+        std::env::var_os("VOXI_PLAN_MODEL_DIR"),
+        base_url.trim(),
+        &client,
+        verify_package_file,
+        on_progress,
+    )
+    .await
+}
+
+async fn ensure_installed_from_base(
+    data_dir: &Path,
+    env_dir: Option<OsString>,
+    base_url: &str,
+    client: &reqwest::Client,
+    verify: impl Fn(&str, &[u8]) -> Result<(), voxi_tiny_native::NativeError>,
+    on_progress: impl Fn(&str, u64, u64),
+) -> Result<&'static str, String> {
+    if let Some((_, source)) = resolve(data_dir, env_dir) {
+        return Ok(source);
+    }
+    download_from_base(data_dir, base_url, client, verify, on_progress).await?;
+    Ok("downloaded")
 }
 
 async fn download_from_base(
     data_dir: &Path,
     base_url: &str,
     client: &reqwest::Client,
+    verify: impl Fn(&str, &[u8]) -> Result<(), voxi_tiny_native::NativeError>,
     on_progress: impl Fn(&str, u64, u64),
-) -> Result<LocalModelStatus, String> {
+) -> Result<(), String> {
     let _guard = InstallGuard::acquire()?;
     let output = downloaded_dir(data_dir);
     fs::create_dir_all(data_dir.join("models")).map_err(|error| error.to_string())?;
@@ -133,7 +145,7 @@ async fn download_from_base(
             done += chunk.len() as u64;
             on_progress(name, done, PLAN_PACKAGE_BYTES);
         }
-        verify_package_file(name, &bytes).map_err(|error| error.to_string())?;
+        verify(name, &bytes).map_err(|error| error.to_string())?;
         fs::write(stage.path.join(name), bytes).map_err(|error| format!("Couldn't save {name}: {error}"))?;
     }
     let published = match FileIdentity::read(&output) {
@@ -148,22 +160,7 @@ async fn download_from_base(
         | PublishError::Uncertain(message)
         | PublishError::CrossDevice(message) => message,
     })?;
-    Ok(status(data_dir))
-}
-
-pub fn remove(data_dir: &Path) -> Result<LocalModelStatus, String> {
-    let _guard = InstallGuard::acquire()?;
-    let dir = downloaded_dir(data_dir);
-    clear_cache();
-    match dir.symlink_metadata() {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(&dir),
-        Ok(_) => fs::remove_file(&dir),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-    .map_err(|error| error.to_string())?;
-    clear_cache();
-    Ok(status(data_dir))
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -722,19 +719,15 @@ fn compile_schedule(value: &Value, intent: &Intent, original: &str, now: DateTim
 mod tests {
     use super::*;
 
+    static INSTALL_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
-    fn model_directory_precedence_and_status_match_the_available_package() {
+    fn model_directory_precedence_matches_the_available_package() {
         let home = tempfile::tempdir().unwrap();
         let data_dir = home.path();
         let dir = downloaded_dir(data_dir);
         let find = |env| resolve(data_dir, env);
-        let absent = status_for(find(None));
-        assert_eq!(
-            serde_json::to_value(&absent).unwrap(),
-            serde_json::json!({
-                "installed": false, "source": "none", "packageId": PLAN_PACKAGE_ID, "sizeBytes": PLAN_PACKAGE_BYTES, "path": null
-            })
-        );
+        assert_eq!(find(None), None);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(PLAN_FILES[0]), b"placeholder").unwrap();
         assert_eq!(find(None), None);
@@ -743,17 +736,10 @@ mod tests {
             fs::write(dir.join(name), b"placeholder").unwrap();
         }
         assert_eq!(find(None), Some((dir.clone(), "downloaded")));
-        let downloaded = status_for(find(Some(OsString::new())));
-        assert!(downloaded.installed);
-        assert_eq!(downloaded.source, "downloaded");
-        assert_eq!(downloaded.path.as_deref(), dir.to_str());
+        assert_eq!(find(Some(OsString::new())), Some((dir, "downloaded")));
 
         let override_dir = data_dir.join("development");
         assert_eq!(find(Some(override_dir.clone().into_os_string())), Some((override_dir.clone(), "env")));
-        let overridden = status_for(find(Some(override_dir.clone().into_os_string())));
-        assert!(overridden.installed);
-        assert_eq!(overridden.source, "env");
-        assert_eq!(overridden.path.as_deref(), override_dir.to_str());
     }
 
     fn serve_files(files: Vec<(&'static str, &'static str, Vec<u8>)>) -> (String, std::thread::JoinHandle<()>) {
@@ -791,7 +777,73 @@ mod tests {
     }
 
     #[test]
+    fn startup_skips_network_with_an_override_or_existing_package() {
+        let home = tempfile::tempdir().unwrap();
+        let data_dir = home.path();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = test_client();
+        let ensure = |env_dir| {
+            tauri::async_runtime::block_on(ensure_installed_from_base(data_dir, env_dir, &base, &client, verify_package_file, |_, _, _| {
+                unreachable!("an existing model needs no download")
+            }))
+            .unwrap()
+        };
+        assert_eq!(ensure(Some(data_dir.join("development").into_os_string())), "env");
+        assert!(!data_dir.join("models").exists());
+
+        let installed = downloaded_dir(data_dir);
+        fs::create_dir_all(&installed).unwrap();
+        for name in PLAN_FILES {
+            fs::write(installed.join(name), b"existing").unwrap();
+        }
+        assert_eq!(ensure(None), "downloaded");
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn startup_downloads_and_verifies_missing_package_before_publication() {
+        let _serial = INSTALL_TEST.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data_dir = home.path();
+        let installed = downloaded_dir(data_dir);
+        let client = test_client();
+
+        let (base, server) = serve_files(vec![(PLAN_FILES[0], "200 OK", b"wrong hash".to_vec())]);
+        let error =
+            tauri::async_runtime::block_on(ensure_installed_from_base(data_dir, None, &base, &client, verify_package_file, |_, _, _| {}))
+                .unwrap_err();
+        server.join().unwrap();
+        assert_eq!(error, "package_mismatch: config.json is not part of the pinned model package");
+        assert!(!installed.exists());
+        assert_eq!(fs::read_dir(data_dir.join("models")).unwrap().count(), 0);
+
+        // Small deterministic fixtures exercise successful publication without shipping model weights.
+        let files = PLAN_FILES.into_iter().map(|name| (name, "200 OK", name.as_bytes().to_vec())).collect();
+        let (base, server) = serve_files(files);
+        let verified = std::cell::RefCell::new(Vec::new());
+        let verify_fixture = |name: &str, bytes: &[u8]| {
+            assert!(!installed.exists());
+            assert_eq!(bytes, name.as_bytes());
+            verified.borrow_mut().push(name.to_owned());
+            Ok(())
+        };
+        let source =
+            tauri::async_runtime::block_on(ensure_installed_from_base(data_dir, None, &base, &client, verify_fixture, |_, _, _| {}))
+                .unwrap();
+        server.join().unwrap();
+        assert_eq!(source, "downloaded");
+        assert_eq!(verified.into_inner(), PLAN_FILES);
+        assert_eq!(resolve(data_dir, None), Some((installed.clone(), "downloaded")));
+        for name in PLAN_FILES {
+            assert_eq!(fs::read(installed.join(name)).unwrap(), name.as_bytes());
+        }
+    }
+
+    #[test]
     fn failed_downloads_release_the_guard_and_clean_staging_without_replacing_the_installation() {
+        let _serial = INSTALL_TEST.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         let data_dir = home.path();
         let installed = downloaded_dir(data_dir);
@@ -801,9 +853,10 @@ mod tests {
         }
         let client = test_client();
         let guard = InstallGuard::acquire().unwrap();
-        let error = tauri::async_runtime::block_on(download_from_base(data_dir, "", &client, |_, _, _| unreachable!())).unwrap_err();
+        let error =
+            tauri::async_runtime::block_on(download_from_base(data_dir, "", &client, verify_package_file, |_, _, _| unreachable!()))
+                .unwrap_err();
         assert_eq!(error, "Local model download is already in progress.");
-        assert_eq!(remove(data_dir).unwrap_err(), error);
         drop(guard);
 
         for (http_status, body, expected) in [
@@ -812,13 +865,14 @@ mod tests {
             ("200 OK", b"wrong hash".to_vec(), "package_mismatch: config.json"),
         ] {
             let (base, server) = serve_files(vec![(PLAN_FILES[0], http_status, body)]);
-            let error = tauri::async_runtime::block_on(download_from_base(data_dir, &base, &client, |file, done, total| {
-                assert_eq!(file, PLAN_FILES[0]);
-                assert!(done > 0 && done <= 64 * 1024);
-                assert_eq!(total, PLAN_PACKAGE_BYTES);
-                assert!(InstallGuard::acquire().is_err());
-            }))
-            .unwrap_err();
+            let error =
+                tauri::async_runtime::block_on(download_from_base(data_dir, &base, &client, verify_package_file, |file, done, total| {
+                    assert_eq!(file, PLAN_FILES[0]);
+                    assert!(done > 0 && done <= 64 * 1024);
+                    assert_eq!(total, PLAN_PACKAGE_BYTES);
+                    assert!(InstallGuard::acquire().is_err());
+                }))
+                .unwrap_err();
             assert!(error.contains(expected), "{error}");
             server.join().unwrap();
             assert_eq!(fs::read_dir(data_dir.join("models")).unwrap().count(), 1);
@@ -826,15 +880,12 @@ mod tests {
                 assert_eq!(fs::read(installed.join(name)).unwrap(), b"existing");
             }
         }
-        let removed = remove(data_dir).unwrap();
-        assert_eq!(removed, status(data_dir));
-        assert!(!installed.exists());
-        assert_eq!(remove(data_dir).unwrap(), removed);
     }
 
     #[test]
     #[ignore = "requires VOXI_PLAN_MODEL_DIR pointing to the native v4c package"]
     fn downloads_verified_files_and_atomically_replaces_an_existing_package() {
+        let _serial = INSTALL_TEST.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         let data_dir = home.path();
         let source = PathBuf::from(std::env::var_os("VOXI_PLAN_MODEL_DIR").unwrap());
@@ -844,7 +895,7 @@ mod tests {
             let files = PLAN_FILES.into_iter().map(|name| (name, "200 OK", fs::read(source.join(name)).unwrap())).collect();
             let (base, server) = serve_files(files);
             let done = std::cell::Cell::new(0);
-            tauri::async_runtime::block_on(download_from_base(data_dir, &base, &client, |_, current, total| {
+            tauri::async_runtime::block_on(download_from_base(data_dir, &base, &client, verify_package_file, |_, current, total| {
                 assert!(current > done.get() && current <= total);
                 done.set(current);
             }))
@@ -856,8 +907,6 @@ mod tests {
                 verify_package_file(name, &fs::read(installed.join(name)).unwrap()).unwrap();
             }
         }
-        assert_eq!(remove(data_dir).unwrap().source, "env");
-        assert!(source.join(PLAN_FILES[0]).is_file());
     }
 
     #[test]

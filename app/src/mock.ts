@@ -1,10 +1,9 @@
 // Browser-only stand-in for the Rust backend, so the window can be designed
 // and reviewed with `npm run dev` outside Tauri. Never loaded inside the app.
-import type { LocalModelProgress, LocalModelStatus, Outcome, RecoveryStatus, RunResult, Settings, ScheduledTask } from "./api";
+import type { Outcome, RecoveryStatus, RunResult, Settings, ScheduledTask } from "./api";
 
 let settings: Settings = {
   hotkey: "Control+Alt+Space", extraFolders: [], excludedFolders: [], startAtLogin: false, showMenuBarIcon: true,
-  localModelEnabled: true,
   // ?welcome previews the first-run page.
   onboarded: !new URLSearchParams(location.search).has("welcome"),
   // ?examples previews the example commands a new user sees.
@@ -27,18 +26,10 @@ let pendingSchedule: (ScheduledTask & { runNow?: boolean; total?: number; interv
 //   permission-flaky   first request rejects, the next succeeds -> Retry works
 //   settings-fail      open_privacy_settings rejects -> error + manual steps
 //   vocabulary-updated  refresh_vocabulary finds a new pack
-//   model-fail         the first model download fails verification
-//   model-env          the local model is loaded from a developer override
 // These only affect the dev mock; the Tauri app never loads this file.
 const mockScenario = new URLSearchParams(location.search).get("mock");
 let permissionAttempts = 0;
 let recoveryReviewed = false;
-const missingModel: LocalModelStatus = { installed: false, source: "none", packageId: "voxi-plan-model", sizeBytes: 19_000_000, path: null };
-let localModel = mockScenario === "model-env"
-  ? { ...missingModel, installed: true, source: "env", path: "/Users/you/Dev/Voxi/native-model" } satisfies LocalModelStatus
-  : missingModel;
-let modelAttempts = 0;
-
 // Mirrors parse::MAX_COMMAND_BYTES and settings::check_shortcut_commands so
 // browser previews refuse exactly what the Rust backend refuses.
 const MAX_COMMAND_BYTES = 16_384;
@@ -218,29 +209,6 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       }
     case "get_settings":
       return settings;
-    case "local_model_status":
-      return localModel;
-    case "download_local_model": {
-      if (localModel.installed) return localModel;
-      const total = missingModel.sizeBytes;
-      for (let step = 1; step <= 5; step++) {
-        await new Promise((r) => setTimeout(r, 220));
-        window.dispatchEvent(new CustomEvent<LocalModelProgress>("local-model-progress", {
-          detail: { file: "model", done: total * step / 5, total },
-        }));
-      }
-      if (mockScenario === "model-fail" && modelAttempts++ === 0) {
-        throw new Error("The model download failed SHA-256 verification. Try downloading it again.");
-      }
-      localModel = {
-        ...missingModel, installed: true, source: "downloaded",
-        path: "/Users/you/Library/Application Support/voxi/models/voxi-plan-model",
-      };
-      return localModel;
-    }
-    case "remove_local_model":
-      if (localModel.source === "downloaded") localModel = missingModel;
-      return localModel;
     case "save_settings": {
       const incoming = args.settings as Settings;
       for (const s of incoming.shortcuts) {

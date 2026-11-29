@@ -180,17 +180,22 @@ fn model_fallback_previews_filtered_transfers_on_grammar_misses() {
 }
 
 #[test]
-fn disabled_local_model_skips_fallback_with_a_package_on_disk() {
-    let mut f = Fixture::new();
-    f.state.settings_path = f.home.join("config/settings.json");
+fn local_model_fallback_uses_package_despite_legacy_disabled_setting() {
+    let f = Fixture::new();
+    fs::write(&f.state.settings_path, br#"{"localModelEnabled":false}"#).unwrap();
+    let (settings, warning) = Settings::load_with_warning(&f.state.settings_path);
+    assert!(warning.is_none());
+    *f.state.settings.lock().unwrap() = settings;
+    let command = "Could the invoice PDFs from Downloads be relocated to Documents?";
+    assert!(matches!(f.command(command), Outcome::NotUnderstood { text } if text == command));
     for file in voxi_tiny_native::PLAN_FILES {
         f.write(&format!("models/{}/{file}", voxi_tiny_native::PLAN_PACKAGE_ID));
     }
-    assert!(plan_model::status(f.state.data_dir()).installed);
-    let command = "Could the invoice PDFs from Downloads be relocated to Documents?";
-    assert!(matches!(f.command(command), Outcome::Problem { .. }));
-    f.state.settings.lock().unwrap().local_model_enabled = false;
-    assert!(matches!(f.command(command), Outcome::NotUnderstood { text } if text == command));
+    // The placeholder package fails native verification only when fallback tries to load it.
+    assert!(matches!(
+        f.command(command),
+        Outcome::Problem { message } if message == "package_mismatch: config.json is not part of the pinned model package"
+    ));
 }
 
 #[test]

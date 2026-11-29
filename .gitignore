@@ -19,3 +19,7 @@ docs/testing/tiny-model-vs-production-2026-11-16/**
 !docs/testing/**/*.md
 !docs/testing/plan-model-v4-2026-11-17/challenge-003.jsonl
 crates/*/target/
+
+# Local-only files
+/demo-footage/
+/AUDIT_FIXES.md

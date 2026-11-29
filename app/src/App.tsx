@@ -62,26 +62,6 @@ function Suggestions({ missedText, fromFinder, hasScope, onFill }: { missedText:
   </>);
 }
 
-/** A quiet pointer to the optional local model, shown only while it isn't
- *  installed: a miss is when more phrasings would help. */
-function LocalModelHint({ onSettings }: { onSettings: () => void }) {
-  const [sizeMb, setSizeMb] = useState<number | null>(null);
-  useEffect(() => {
-    let live = true;
-    void api.localModelStatus().then((status) => {
-      if (live && status.source === "none") setSizeMb(Math.round((status.sizeBytes || 19_000_000) / 1_000_000));
-    }).catch(() => {});
-    return () => { live = false; };
-  }, []);
-  if (sizeMb === null) return null;
-  return (
-    <p className="quiet model-hint" role="note">
-      Local model isn’t downloaded (~{sizeMb} MB).{" "}
-      <button type="button" className="link" onClick={onSettings}>Open Settings</button> to understand more phrasings privately.
-    </p>
-  );
-}
-
 /** `count` examples starting at a random one, so each opening shows different ones. */
 function someExamples(count: number): string[] {
   const start = Math.floor(Math.random() * EXAMPLES.length);
@@ -814,9 +794,6 @@ function CommandView({
         {!busy && offer && <OfferRow key={offer.k === "folder" ? offer.path : offer.phrase} offer={offer} onSaved={(settings, text) => { onSettingsChanged(settings); setOffer((current) => (current === offer ? { ...offer, saved: text } : current)); }} onDone={() => { setOffer(null); focusInput(); }} />}
         {phase.k === "outcome" && phase.outcome.status === "not_understood" && (
           <CommandRequestRow key={requestId.current} original={lastCommand.current} onCancel={focusInput} beginOperation={beginOperation} />
-        )}
-        {phase.k === "outcome" && phase.outcome.status === "not_understood" && !resultScope && (
-          <LocalModelHint key={`model-hint-${requestId.current}`} onSettings={onSettings} />
         )}
       </div>
       {reportable(phase) && (

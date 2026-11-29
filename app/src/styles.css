@@ -648,7 +648,6 @@ kbd {
 .pager { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 4px 0 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .selection-hint { margin: 0; padding: 6px 22px 0; font-size: 13px; }
-.model-hint { margin: 0; padding: 2px 22px 8px; font-size: 12.5px; }
 .result-scope .link { flex-shrink: 0; }
 
 /* ---- Settings: one ruled row per setting; big ones fold away ---- */
@@ -1161,7 +1160,6 @@ fieldset.tab-panel {
 .row .link.remove { margin-top: 0; flex-shrink: 0; }
 .row.updates { flex-wrap: wrap; }
 .row.updates .update-status { flex-basis: 100%; padding: 0 0 2px 40px; }
-.local-model-path { overflow-wrap: anywhere; }
 
 .pill {
   display: inline-flex;

@@ -604,31 +604,6 @@ fn result_scope(state: State<AppState>) -> Option<scope::Summary> {
     checked_state!(state.result_scope.lock(), None).summary()
 }
 
-#[tauri::command]
-fn local_model_status(state: State<AppState>) -> plan_model::LocalModelStatus {
-    plan_model::status(state.data_dir())
-}
-
-#[derive(Clone, serde::Serialize)]
-struct LocalModelProgress<'a> {
-    file: &'a str,
-    done: u64,
-    total: u64,
-}
-
-#[tauri::command(async)]
-async fn download_local_model(app: AppHandle, state: State<'_, AppState>) -> Result<plan_model::LocalModelStatus, String> {
-    plan_model::download(state.data_dir(), |file, done, total| {
-        let _ = app.emit("local-model-progress", LocalModelProgress { file, done, total });
-    })
-    .await
-}
-
-#[tauri::command(async)]
-fn remove_local_model(state: State<'_, AppState>) -> Result<plan_model::LocalModelStatus, String> {
-    plan_model::remove(state.data_dir())
-}
-
 /// A weekday named in the command ("every Monday"), ignoring surrounding words.
 fn named_weekday(text: &str) -> Option<chrono::Weekday> {
     use chrono::Weekday;
@@ -772,9 +747,6 @@ fn plan_input_with_control(
     undo_entry_id: Option<u64>,
     control: &search::Control,
 ) -> Outcome {
-    let local_model_enabled =
-        checked_state!(state.settings.lock(), Outcome::Problem { message: "Settings unavailable. Restart Voxi.".into() })
-            .local_model_enabled;
     let model_dir = plan_model::resolved_dir(state.data_dir()).map(|(dir, _)| dir);
     plan_input_routed(
         state,
@@ -784,7 +756,7 @@ fn plan_input_with_control(
         undo_entry_id,
         control,
         ModelRouting {
-            enabled: local_model_enabled && model_dir.is_some(),
+            enabled: model_dir.is_some(),
             mode: plan_model::RoutingMode::active(),
             interpret: &|text, control, now| {
                 let dir = model_dir.as_deref().expect("model routing requires a resolved directory");
@@ -2169,6 +2141,17 @@ pub fn run() {
             let config_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
             vocab::start(&data_dir);
+            let model_data_dir = data_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                match plan_model::ensure_installed(&model_data_dir).await {
+                    Ok(source) => eprintln!(
+                        "Voxi: local plan model available ({}, source: {source}, routing: {})",
+                        voxi_tiny_native::PLAN_PACKAGE_ID,
+                        plan_model::RoutingMode::active().as_str()
+                    ),
+                    Err(error) => eprintln!("Voxi: local plan model download failed: {error}"),
+                }
+            });
             let settings_path = config_dir.join("settings.json");
             let (settings, settings_warning) = Settings::load_with_warning(&settings_path);
             let settings_blocked = settings_warning.as_ref().filter(|w| w.write_blocked).map(|w| w.message.clone());
@@ -2229,13 +2212,6 @@ pub fn run() {
                 selection_notice: Mutex::new(None),
             };
             app.manage(state);
-            if settings.local_model_enabled && let Some((_, source)) = plan_model::resolved_dir(&data_dir) {
-                eprintln!(
-                    "Voxi: local plan model available ({}, source: {source}, routing: {})",
-                    voxi_tiny_native::PLAN_PACKAGE_ID,
-                    plan_model::RoutingMode::active().as_str()
-                );
-            }
             let scheduler_app = app.handle().clone();
             std::thread::spawn(move || {
                 loop {
@@ -2337,9 +2313,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             updater_failed,
             refresh_vocabulary,
-            local_model_status,
-            download_local_model,
-            remove_local_model,
             plan_command,
             scheduled_tasks,
             scheduler_notice,

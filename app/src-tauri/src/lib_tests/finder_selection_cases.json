@@ -1,8 +1,9 @@
 [
   {
     "name": "issue-29-pdf",
-    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/other.png"],
-    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png"],
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/other.png", "Downloads/Trip/Album.png/nested.png"],
+    "selected": ["Downloads/Trip/Album.png", "Downloads/Trip/beach.png", "Downloads/Trip/sunset.png"],
+    "command_notice": "1 folder left out",
     "command": "create pdf using these images",
     "expect": {
       "plan": [["images_to_pdf", "2 images", "images.pdf"]],
@@ -176,7 +177,7 @@
     "name": "move-file-leaves-selected-folder-alone",
     "files": ["Downloads/Trip/beach.png", "Downloads/ticket.pdf", "Downloads/to keep.txt"],
     "selected": ["Downloads/Trip", "Downloads/ticket.pdf"],
-    "selection_notice": "1 folder left out",
+    "command_notice": "1 folder left out",
     "command": "move these files to Documents",
     "expect": {
       "plan": [["move", "ticket.pdf", "→ ~/Documents"]],
@@ -189,9 +190,8 @@
     "files": ["Downloads/to keep.txt"],
     "directories": ["Downloads/Trip"],
     "selected": ["Downloads/Trip"],
-    "selection_notice": "1 folder left out",
     "command": "move these to Documents",
-    "expect": {"not_understood": "move these to Documents"}
+    "expect": {"problem": "1 folder left out"}
   },
   {
     "name": "empty-selection-refuses",

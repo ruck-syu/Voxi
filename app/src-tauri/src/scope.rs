@@ -13,22 +13,30 @@ pub const FINDER_SELECTION_LABEL: &str = "your Finder selection";
 #[derive(Clone)]
 struct Entry {
     path: PathBuf,
-    identity: (u64, u64),
+    identity: Identity,
     removed: bool,
 }
-fn identity(path: &Path) -> Option<(u64, u64)> {
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    file_id: (u64, u64),
+    is_dir: bool,
+}
+
+fn identity(path: &Path) -> Option<Identity> {
     let m = fs::symlink_metadata(path).ok()?;
-    if !m.is_file() {
+    if !(m.is_file() || m.is_dir()) {
         return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
+        Some(Identity { file_id: (m.dev(), m.ino()), is_dir: m.is_dir() })
     }
     #[cfg(not(unix))]
     {
-        Some((m.len(), m.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64))
+        let created = m.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+        Some(Identity { file_id: (if m.is_dir() { 0 } else { m.len() }, created), is_dir: m.is_dir() })
     }
 }
 
@@ -68,9 +76,38 @@ impl Snapshot {
         Self::capture_list(paths, label, None)
     }
     pub fn capture_list(paths: Vec<PathBuf>, label: String, folder: Option<PathBuf>) -> Option<Self> {
-        let entries: Option<Vec<_>> =
-            paths.into_iter().map(|path| Some(Entry { identity: identity(&path)?, path, removed: false })).collect();
+        let entries: Option<Vec<_>> = paths
+            .into_iter()
+            .map(|path| {
+                let identity = identity(&path)?;
+                (!identity.is_dir || label == FINDER_SELECTION_LABEL).then_some(Entry { identity, path, removed: false })
+            })
+            .collect();
         Some(Self { entries: entries?, label, folder })
+    }
+
+    /// Keep file positions the same as when Finder handed off only files.
+    pub(crate) fn files_only(&self) -> Option<(Self, String)> {
+        let count = self.entries.iter().filter(|entry| !entry.removed && entry.identity.is_dir).count();
+        if count == 0 {
+            return None;
+        }
+        let mut files = self.clone();
+        files.entries.retain(|entry| !entry.identity.is_dir);
+        let what = if count == 1 { "folder" } else { "folders" };
+        Some((files, format!("{count} {what} left out of this command.")))
+    }
+
+    pub(crate) fn uses_folders(intent: &Intent) -> bool {
+        match intent {
+            Intent::Zip { src: Source::Item { .. }, .. } => true,
+            Intent::Zip { src: Source::Set { filter, .. }, .. } => filter.file_type.is_none() && filter.ext.is_none(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_selected_folder(&self, path: &Path) -> bool {
+        self.entries.iter().any(|entry| !entry.removed && entry.identity.is_dir && entry.path == path)
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         self.entries.iter().filter(|e| !e.removed).map(|e| e.path.clone()).collect()
@@ -84,6 +121,9 @@ impl Snapshot {
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.entries.iter().any(|e| !e.removed && identity(&e.path) != Some(e.identity)) {
+            if self.label == FINDER_SELECTION_LABEL {
+                return Err("The items selected in Finder changed. Send your selection to Voxi again.".into());
+            }
             return Err("The listed files changed. Run the list command again before using these results.".into());
         }
         Ok(())
@@ -156,6 +196,30 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             .then(|| subfolder_boundary(snapshot.folder.as_deref()))
             .transpose()?;
         let type_noun = parse::selection::type_noun(&reference);
+        let zip = snapshot.label == FINDER_SELECTION_LABEL && matches!(intent, Intent::Zip { .. });
+        let folder = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder"));
+        if folder && snapshot.label != FINDER_SELECTION_LABEL {
+            continue;
+        }
+        let include_folders = zip
+            && (folder
+                || type_noun.is_none()
+                    && !matched
+                        .as_str()
+                        .split_whitespace()
+                        .any(|word| word.eq_ignore_ascii_case("file") || word.eq_ignore_ascii_case("files")));
+        if folder && !zip {
+            return Err("This command uses files from your Finder selection. You can zip a selected folder.".into());
+        }
+        let files = (!include_folders).then(|| snapshot.files_only()).flatten();
+        let snapshot = if let Some((files, notice)) = &files {
+            if files.summary().count == 0 {
+                return Err(notice.clone());
+            }
+            files
+        } else {
+            snapshot
+        };
         let (file_type, mut ext) = type_noun.and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
         if type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("zip") || noun.eq_ignore_ascii_case("zips")) {
             ext = Some(vec!["zip".into()]);
@@ -167,13 +231,14 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             .into_iter()
             .find_map(|key| reference.name(key))
             .or_else(|| edge.filter(|_| count == Some("1")));
-        let single = reference.name("single").is_some()
+        let single = folder
+            || reference.name("single").is_some()
             || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files
             || matches!(intent, Intent::Rename { .. } | Intent::Reveal { .. });
         if let Some(count) = reference.name("assert_count")
             && count.as_str().parse::<usize>() != Ok(snapshot.summary().count)
         {
-            return Err("The Finder selection has a different number of files. Update it or name the files you want to use.".into());
+            return Err("The Finder selection has a different number of items. Update it or name the items you want to use.".into());
         }
         let result_rows = edge
             .zip(count)
@@ -185,25 +250,30 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         }
         let filter = Filter {
             result_rows,
-            file_type: Some(file_type),
+            file_type: (!include_folders).then_some(file_type),
             ext,
             include_subfolders: subfolders != parse::Subfolders::None,
             only_subfolders,
             ..Default::default()
         };
         let source = if let Some(word) = positional {
-            let entry = snapshot.position(word.as_str(), type_noun.map(|_| &filter))?;
+            let entry = snapshot.position(word.as_str(), type_noun.map(|_| &filter), folder)?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
             Source::item(&entry.path.to_string_lossy())
         } else if single {
-            let mut entries =
-                snapshot.entries.iter().filter(|entry| !entry.removed && crate::plan::matches_file_type(&entry.path, &filter));
-            let entry = entries
-                .next()
-                .filter(|_| entries.next().is_none())
-                .ok_or("Name a file or its position in the displayed list, such as “the first file”.")?;
+            let mut entries = snapshot.entries.iter().filter(|entry| {
+                !entry.removed && (!folder || entry.identity.is_dir) && crate::plan::matches_file_type(&entry.path, &filter)
+            });
+            let help = if folder {
+                "Select one folder in Finder or name the folder to zip."
+            } else if include_folders {
+                "Select one item in Finder or say “zip these” to zip the whole selection."
+            } else {
+                "Name a file or its position in the displayed list, such as “the first file”."
+            };
+            let entry = entries.next().filter(|_| entries.next().is_none()).ok_or(help)?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
@@ -249,7 +319,7 @@ impl Snapshot {
         Ok(if last { visible - count..visible } else { 0..count })
     }
 
-    fn position(&self, word: &str, filter: Option<&Filter>) -> Result<&Entry, String> {
+    fn position(&self, word: &str, filter: Option<&Filter>, folders_only: bool) -> Result<&Entry, String> {
         const ORDINALS: &[&str] = &[
             "first",
             "second",
@@ -272,6 +342,7 @@ impl Snapshot {
             .entries
             .iter()
             .take(200)
+            .filter(|entry| !folders_only || entry.identity.is_dir)
             .filter(|entry| filter.is_none_or(|filter| !entry.removed && crate::plan::matches_file_type(&entry.path, filter)));
         let index = || {
             ORDINALS

@@ -554,6 +554,38 @@ fn finder_selected_photos_become_one_zip_named_images() {
 }
 
 #[test]
+fn zip_finder_folders_preserves_scope_and_picks_a_free_archive_name() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let trip = roots.downloads().join("旅行 notes");
+    let maps = roots.desktop().join("Maps");
+    let loose = roots.downloads().join("loose.txt");
+    fs::create_dir_all(trip.join("Day 1/maps")).unwrap();
+    fs::create_dir(&maps).unwrap();
+    for path in [trip.join("Day 1/maps/station.txt"), trip.join(".DS_Store"), maps.join("map.txt"), loose.clone()] {
+        fs::write(path, b"data").unwrap();
+    }
+    fs::write(roots.downloads().join("旅行 notes.zip"), b"existing").unwrap();
+    let history = History::load(roots.home.join("history.json"));
+    for (selected, command, inputs, output) in [
+        (vec![trip.clone()], "zip this folder", vec![trip.clone()], "旅行 notes 2.zip"),
+        (vec![trip.clone(), loose.clone()], "make a zip of the selected folder", vec![trip.clone()], "旅行 notes 2.zip"),
+        (vec![loose.clone(), trip.clone()], "zip the first folder", vec![trip.clone()], "旅行 notes 2.zip"),
+        (vec![trip.clone(), maps.clone()], "zip these", vec![trip.clone(), maps], "archive 2.zip"),
+        (vec![trip.clone(), loose.clone()], "zip these called backup.zip", vec![trip.clone(), loose.clone()], "backup.zip"),
+    ] {
+        let (paths, notice) = crate::finder_selection::accept(roots, selected).unwrap();
+        assert!(notice.is_none());
+        let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+        let (intent, scoped) = crate::scope::prepare(command, Some(&snapshot)).unwrap();
+        assert!(scoped, "{command}");
+        let planned = Planner::new(roots, &HashMap::new()).with_scope(Some(snapshot)).plan(&intent, &history);
+        let Ok(Planned::Steps { actions, .. }) = planned else { panic!("{command}: {:?}", planned.err()) };
+        assert_eq!(actions, [Action::ZipMany { paths: inputs, output: roots.downloads().join(output) }]);
+    }
+}
+
+#[test]
 fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
     // Issue #29: "sort by type" with files selected in Finder.
     let fixture = MessyMac::new();
@@ -569,7 +601,7 @@ fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
     }
     let (paths, notice) =
         crate::finder_selection::accept(roots, vec![photo.clone(), ticket.clone(), other_photo.clone(), subfolder]).unwrap();
-    assert!(notice.unwrap().contains("1 folder left out"));
+    assert!(notice.is_none());
     let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
     let choices = HashMap::new();
     let history = History::load(roots.home.join("history.json"));
@@ -577,16 +609,17 @@ fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
     let (intent, uses_selection) = crate::scope::prepare(command, Some(&snapshot)).unwrap();
     assert!(uses_selection);
     let planned = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap();
-    let Planned::Steps { actions, .. } = planned else { panic!("expected a sort preview") };
+    let Planned::Steps { actions, warnings, .. } = planned else { panic!("expected a sort preview") };
+    assert!(warnings.iter().any(|warning| warning.contains("1 folder left out")));
     assert_eq!(
         actions,
         [
             Action::CreateFolder { path: trip.join("Images") },
-            Action::Move { from: photo, to: trip.join("Images/beach.jpg") },
+            Action::Move { from: photo.clone(), to: trip.join("Images/beach.jpg") },
             Action::CreateFolder { path: trip.join("PDFs") },
-            Action::Move { from: ticket, to: trip.join("PDFs/ticket.pdf") },
+            Action::Move { from: ticket.clone(), to: trip.join("PDFs/ticket.pdf") },
             Action::CreateFolder { path: roots.desktop().join("Images") },
-            Action::Move { from: other_photo, to: roots.desktop().join("Images/sunset.png") },
+            Action::Move { from: other_photo.clone(), to: roots.desktop().join("Images/sunset.png") },
         ]
     );
     assert!(
@@ -608,7 +641,7 @@ fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
             _ => None,
         })
         .collect();
-    assert_eq!(moved, snapshot.paths());
+    assert_eq!(moved, [photo, ticket, other_photo]);
 }
 
 #[test]
@@ -886,14 +919,15 @@ fn mixed_finder_selection_plans_only_the_selected_allowed_file() {
         ],
     )
     .unwrap();
-    assert_eq!(paths, std::slice::from_ref(&selected));
-    assert!(notice.unwrap().contains("1 folder left out"));
+    assert_eq!(paths, [selected.clone(), roots.home.join("Downloads/Incoming")]);
+    assert!(notice.unwrap().contains("2 items outside the folders"));
     let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
     let (intent, uses_selection) = crate::scope::prepare("move these to Documents", Some(&snapshot)).unwrap();
     assert!(uses_selection);
     let choices = HashMap::new();
     let planned = Planner::new(roots, &choices).with_scope(Some(snapshot)).plan(&intent, &History::load(roots.home.join("history.json")));
-    let Ok(Planned::Steps { actions, .. }) = planned else { panic!("expected the selected file to be moved") };
+    let Ok(Planned::Steps { actions, warnings, .. }) = planned else { panic!("expected the selected file to be moved") };
+    assert!(warnings.iter().any(|warning| warning.contains("1 folder left out")));
     assert!(matches!(actions.as_slice(), [Action::Move { from, .. }] if *from == selected));
 }
 

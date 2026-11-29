@@ -41,3 +41,12 @@ trash what I picked => !
 trash "what I picked" => {"intent":"trash","src":{"kind":"item","name":"what I picked"}}
 trash the first PDF => !
 trash this screenshot => !
+
+# Named ZIP outputs work even without an active Finder selection.
+zip "Trip notes" called backup.zip => {"intent":"zip","src":{"kind":"item","name":"Trip notes"},"output":"backup.zip"}
+zip "Trip notes" named "Week 1.zip" => {"intent":"zip","src":{"kind":"item","name":"Trip notes"},"output":"Week 1.zip"}
+zip "Notes called backup.zip" => {"intent":"zip","src":{"kind":"item","name":"Notes called backup.zip"}}
+zip these called backup.zip => !
+make a zip of the selected folder => !
+zip this folder => !
+zip the first folder => !

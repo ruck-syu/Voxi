@@ -183,6 +183,18 @@ impl<'a> Planner<'a> {
     }
 
     pub fn plan(mut self, intent: &Intent, history: &History) -> Result<Planned, Stop> {
+        let folder_notice = if !crate::scope::Snapshot::uses_folders(intent)
+            && let Some((files, notice)) = self.scope.as_ref().and_then(crate::scope::Snapshot::files_only)
+        {
+            if files.summary().count == 0 {
+                return problem(notice);
+            }
+            self.scope = Some(files);
+            self.warnings.push(notice.clone());
+            Some(notice)
+        } else {
+            None
+        };
         if let Some(scope) = &self.scope {
             scope.validate().map_err(Stop::Problem)?;
         }
@@ -190,12 +202,27 @@ impl<'a> Planner<'a> {
         if self.search.control.is_cancelled() {
             return problem("Search cancelled.");
         }
-        let title = match result? {
-            Step::Changes(title) => title,
-            Step::Finished(Planned::Info { title, summary, rows, total, .. })
-                if let search::Completeness::Partial(message) = self.search.completeness() =>
+        let title = match result.map_err(|mut stop| {
+            if let Some(notice) = &folder_notice
+                && let Stop::Problem(message) | Stop::NothingToChange(message) = &mut stop
             {
-                return Ok(Planned::Info { title, summary: format!("{message} Partial results. {summary}"), rows, total, listed: None });
+                *message = format!("{message} {notice}");
+            }
+            stop
+        })? {
+            Step::Changes(title) => title,
+            Step::Finished(Planned::Info { title, mut summary, rows, total, mut listed }) => {
+                if let Some(notice) = &folder_notice {
+                    summary = format!("{summary} {notice}");
+                }
+                if let search::Completeness::Partial(message) = self.search.completeness() {
+                    summary = format!("{message} Partial results. {summary}");
+                    listed = None;
+                }
+                return Ok(Planned::Info { title, summary, rows, total, listed });
+            }
+            Step::Finished(Planned::Direct { action, title }) if let Some(notice) = folder_notice => {
+                return Ok(Planned::Direct { action, title: format!("{title}. {notice}") });
             }
             Step::Finished(done) => return Ok(done),
         };
@@ -1803,7 +1830,13 @@ impl<'a> Planner<'a> {
             for p in &paths {
                 let default = format!("{}.zip", file_name(p));
                 let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
-                self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
+                let action = if self.scope.as_ref().is_some_and(|scope| scope.is_selected_folder(p)) {
+                    // The staging path keeps the top-level folder and refuses links anywhere inside.
+                    Action::ZipMany { paths: vec![p.clone()], output: out.clone() }
+                } else {
+                    Action::Zip { path: p.clone(), output: out.clone() }
+                };
+                self.push(action, note);
                 if paths.len() == 1 {
                     return Ok(format!("Zip {} into {}", file_name(p), file_name(&out)));
                 }

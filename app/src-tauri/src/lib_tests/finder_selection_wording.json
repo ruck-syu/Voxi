@@ -197,8 +197,9 @@
   {
     "name": "resize-mixed-selection",
     "cause": "images",
-    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png"],
-    "selected": ["Pictures/shores.png","Pictures/receipt.pdf"],
+    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png","Pictures/Album.png/nested.png"],
+    "selected": ["Pictures/Album.png","Pictures/shores.png","Pictures/receipt.pdf"],
+    "command_notice": "1 folder left out",
     "command": [
       "resize the first image to 2px",
       "resize these to 2px",
@@ -250,8 +251,9 @@
   {
     "name": "number-in-finder-order",
     "cause": "rename",
-    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
-    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt","Downloads/Folder/nested.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/Folder","Downloads/alpha.txt"],
+    "command_notice": "1 folder left out",
     "command": [
       "number these as scan-01",
       "renumber them like scan-01",
@@ -504,7 +506,8 @@
     "name": "measure-selection",
     "cause": "information",
     "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
-    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "selected": ["Downloads/Trip","Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command_notice": "1 folder left out",
     "command": [
       "how big are these?",
       "total size of the selection",
@@ -618,19 +621,66 @@
     "selection_notice": "Nothing was selected in Finder."
   },
   {
-    "name": "folder-only-handoff-refused",
-    "cause": "refusals",
+    "name": "zip-selected-folder",
+    "cause": "archives",
     "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
     "selected": ["Downloads/Trip"],
     "command": [
       "zip this folder",
+      "zip it",
+      "compress this",
+      "zip",
+      "make a zip of the selected folder",
+      "compress what I picked"
+    ],
+    "expect": {"plan":[["zip","Trip","Trip.zip"]],"add":{"Downloads/Trip.zip":{"zip_entries":["Trip/","Trip/trip notes.txt","Trip/ticket.pdf","Trip/spare.pdf"]}}}
+  },
+  {
+    "name": "selected-folder-file-actions-refused",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt"],
+    "selected": ["Downloads/Trip"],
+    "command": [
       "copy this folder to Desktop",
       "delete the selected folder",
-      "compress what I picked",
-      "move the highlighted folder to Documents"
+      "move the highlighted folder to Documents",
+      "reveal the selected folder in Finder"
     ],
-    "expect": {"refusal":true},
-    "selection_notice": "1 folder left out"
+    "expect": {"problem":"This command uses files from your Finder selection"}
+  },
+  {
+    "name": "zip-unicode-folder-with-nested-and-hidden-contents",
+    "cause": "archives",
+    "files": ["Downloads/旅行 notes/Day 1/maps/station.txt", "Downloads/旅行 notes/.DS_Store"],
+    "directories": ["Downloads/旅行 notes/empty"],
+    "selected": ["Downloads/旅行 notes"],
+    "command": "zip this folder",
+    "expect": {"plan":[["zip","旅行 notes","旅行 notes.zip"]],"add":{"Downloads/旅行 notes.zip":{"zip_entries":["旅行 notes/","旅行 notes/Day 1/","旅行 notes/Day 1/maps/","旅行 notes/Day 1/maps/station.txt","旅行 notes/.DS_Store","旅行 notes/empty/"]}}}
+  },
+  {
+    "name": "zip-two-selected-folders",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt", "Desktop/Maps/map.txt", "Downloads/excluded.txt"],
+    "selected": ["Downloads/Trip", "Desktop/Maps"],
+    "command": "zip these",
+    "expect": {"plan":[["zip","2 items","archive.zip"]],"add":{"Downloads/archive.zip":{"zip_entries":["Trip/","Trip/ticket.txt","Maps/","Maps/map.txt"]}}}
+  },
+  {
+    "name": "zip-selected-folder-and-file-with-output-name",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt", "Documents/loose.txt", "Downloads/excluded.txt"],
+    "selected": ["Downloads/Trip", "Documents/loose.txt"],
+    "command": ["zip these called backup.zip", "make a zip of these called backup.zip"],
+    "expect": {"plan":[["zip","2 items","backup.zip"]],"add":{"Downloads/backup.zip":{"zip_entries":["Trip/","Trip/ticket.txt","loose.txt"]}}}
+  },
+  {
+    "name": "zip-selected-folder-picks-unique-name",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt"],
+    "archives": {"Downloads/Trip.zip":"Downloads/Trip/ticket.txt"},
+    "selected": ["Downloads/Trip"],
+    "command": "zip",
+    "expect": {"plan":[["zip","Trip","Trip 2.zip"]],"add":{"Downloads/Trip 2.zip":{"zip_entries":["Trip/","Trip/ticket.txt"]}}}
   },
   {
     "name": "mixed-folder-handoff",
@@ -643,7 +693,7 @@
       "could you move my selection to Documents?"
     ],
     "expect": {"plan":[["move","loose.txt","→ ~/Documents"]],"add":{"Documents/loose.txt":{"from":"Downloads/loose.txt"}},"remove":["Downloads/loose.txt"]},
-    "selection_notice": "1 folder left out"
+    "command_notice": "1 folder left out"
   },
   {
     "name": "copy-last-two",

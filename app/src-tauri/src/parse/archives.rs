@@ -55,13 +55,17 @@ pub fn patterns() -> Vec<Pattern> {
             let output = captures.get(1).map(|name| clean_name(name.as_str()));
             Some(Intent::Zip { src: src(c, 2)?, output })
         }),
-        checked_pat("zip", r"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:into|to|as)\s+(.+))?$", |c| {
-            let target = cap(c, 2);
-            if target.as_deref().is_some_and(unsupported_format) {
-                return Some(Err(RefusalReason::UnsupportedAction));
-            }
-            Some(Ok(Intent::Zip { src: src(c, 1)?, output: target.and_then(|s| output(&s)) }))
-        }),
+        checked_pat(
+            "zip",
+            r#"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:(?:into|to|as)\s+(.+)|(?:called|named)\s+("[^"]+\.zip"|'[^']+\.zip'|\S+\.zip)))?$"#,
+            |c| {
+                let target = cap(c, 2).or_else(|| cap(c, 3));
+                if target.as_deref().is_some_and(unsupported_format) {
+                    return Some(Err(RefusalReason::UnsupportedAction));
+                }
+                Some(Ok(Intent::Zip { src: src(c, 1)?, output: target.and_then(|s| output(&s)) }))
+            },
+        ),
     ]
 }
 

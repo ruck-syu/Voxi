@@ -27,6 +27,7 @@ struct Case {
     selected: Vec<String>,
     command: Commands,
     selection_notice: Option<String>,
+    command_notice: Option<String>,
     #[serde(default)]
     local_model: bool,
     known_failure: Option<KnownFailure>,
@@ -173,9 +174,14 @@ fn expected_entry(kind: &Addition, path: &Path, home: &Path, before: &Layout, ac
             }
         }
         Addition::ZipEntries(expected) => {
-            let output = Command::new("/usr/bin/unzip").arg("-Z1").arg(home.join(path)).output().map_err(|e| e.to_string())?;
+            // The system unzip listing mangles some Unicode entry names in ditto ZIPs.
+            let output = Command::new("/usr/bin/tar")
+                .arg("-tf")
+                .arg(home.join(path))
+                .env("LC_ALL", "en_US.UTF-8")
+                .output()
+                .map_err(|e| e.to_string())?;
             let listing = String::from_utf8_lossy(&output.stdout);
-            // ditto may preserve Finder metadata as AppleDouble entries.
             let mut members: Vec<_> = listing.lines().filter(|name| !name.starts_with("__MACOSX/")).collect();
             members.sort_unstable();
             let mut expected = expected.clone();
@@ -295,6 +301,16 @@ fn run_case(case: &Case, command: &str, model_dir: Option<&Path>) -> Result<(), 
     };
     let outcome = plan_command(command, 1, None, model_dir);
     check_layout("after preview", &before, &layout(home, true)?)?;
+    if let Some(notice) = &case.command_notice {
+        let found = match &outcome {
+            Outcome::Plan { warnings, .. } => warnings.iter().any(|warning| warning.contains(notice)),
+            Outcome::Info { summary, .. } => summary.contains(notice),
+            _ => false,
+        };
+        if !found {
+            return Err(format!("expected command notice {notice:?}, got {outcome:?}"));
+        }
+    }
     let (plan, remove, add, undo_directories) = match (&case.expect, &outcome) {
         (Expected::Changes { plan, remove, add, undo_directories }, _) => (plan, remove, add, undo_directories),
         (Expected::Problem { problem }, Outcome::Problem { message }) if message.contains(problem) => {
@@ -361,11 +377,40 @@ fn run_case(case: &Case, command: &str, model_dir: Option<&Path>) -> Result<(), 
         original.insert(dir.clone(), None);
     }
     check_layout("after undo", &original, &layout(home, false)?)?;
+    for (path, kind) in add {
+        if matches!(kind, Addition::ZipEntries(_)) {
+            let trashed = home.join(".Trash").join(path.file_name().unwrap());
+            let bytes = fs::read(&trashed).map_err(|e| format!("read trashed archive {trashed:?}: {e}"))?;
+            if after.get(path).and_then(Option::as_ref) != Some(&bytes) {
+                return Err(format!("undo did not Trash the archive {path:?} intact"));
+            }
+        }
+    }
     result_check
 }
 
 fn check_refusal(state: &AppState) -> Result<(), String> {
     if state.pending.lock().unwrap().is_none() { Ok(()) } else { Err("refusal left a pending preview".into()) }
+}
+
+#[test]
+fn finder_folder_zip_refuses_nested_symlink_at_confirmation() {
+    let fixture = Fixture::new();
+    let original = fixture.write("Downloads/Trip/Day 1/notes.txt");
+    let outside = fixture.write("outside.txt");
+    let link = original.with_file_name("escape.txt");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let (_, notice) = take_selection(&fixture.state, vec![fixture.home.join("Downloads/Trip")]);
+    assert!(notice.is_none());
+    let Outcome::Plan { id, .. } = fixture.command("zip this folder") else { panic!("expected a ZIP preview") };
+    let output = fixture.home.join("Downloads/Trip.zip");
+    assert!(!output.exists());
+    let result = confirm_input(&fixture.state, id).unwrap();
+    assert!(result.error.is_some_and(|message| message.contains("escape.txt")));
+    assert_eq!(result.done, 0);
+    assert!(!result.undoable && !output.exists());
+    assert_eq!(fs::read_link(link).unwrap(), outside);
+    assert_eq!(fs::read(original).unwrap(), b"data");
 }
 
 #[test]

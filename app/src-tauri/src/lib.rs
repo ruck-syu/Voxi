@@ -337,14 +337,14 @@ fn take_selection(state: &AppState, selected: Vec<PathBuf>) -> (u64, Option<Stri
             context.clear();
             Some(message)
         }
-        Ok((files, notice)) => match scope::Snapshot::capture(files, finder_selection::LABEL.into()) {
+        Ok((items, notice)) => match scope::Snapshot::capture(items, finder_selection::LABEL.into()) {
             Some(snapshot) => {
                 context.publish(snapshot);
                 notice
             }
             None => {
                 context.clear();
-                Some("The selected files changed in Finder. Select them again.".into())
+                Some("The selected items changed in Finder. Select them again.".into())
             }
         },
     };
@@ -443,7 +443,13 @@ fn describe(a: &Action, roots: &Roots) -> (String, String, String) {
         Action::SplitPdf { path, output_dir } => (name(path), format!("→ {}/ (one PDF per page)", name(output_dir))),
         Action::ExtractPages { path, from, to, output } => (name(path), format!("pages {from}–{to} → {}", name(output))),
         Action::Zip { path, output } => (name(path), format!("→ {}", name(output))),
-        Action::ZipMany { paths, output } => (many(paths, "items"), format!("→ {}/{}", dir(output), name(output))),
+        Action::ZipMany { paths, output } => (
+            match paths.as_slice() {
+                [path] => name(path),
+                _ => many(paths, "items"),
+            },
+            format!("→ {}/{}", dir(output), name(output)),
+        ),
         Action::Unzip { path, destination } => (name(path), format!("→ {}", roots.display(destination))),
         Action::OpenInFinder { path, .. } => (name(path), "open in Finder".into()),
         Action::RemoveEmptyFolder { path } => (name(path), "remove this folder if it's empty".into()),

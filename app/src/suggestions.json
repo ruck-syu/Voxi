@@ -1,0 +1,40 @@
+{
+  "scoped": [
+    { "text": "zip these photos", "intents": ["zip", "image"] },
+    { "text": "create a pdf using these images", "intents": ["pdf", "image"] },
+    { "text": "move these files to Documents", "intents": ["move"] },
+    { "text": "zip these files", "intents": ["zip"] },
+    { "text": "copy these files to Desktop", "intents": ["copy"] },
+    { "text": "convert these images to jpg", "intents": ["image"] },
+    { "text": "resize these images to 1200 px", "intents": ["image"] },
+    { "text": "add date prefix to these files", "intents": ["rename"] },
+    { "text": "trash these files", "intents": ["trash"] }
+  ],
+  "global": [
+    { "text": "zip Project into Project.zip", "intents": ["zip"] },
+    { "text": "zip screenshots in Desktop", "intents": ["zip", "image"] },
+    { "text": "unzip archive.zip", "intents": ["unzip", "zip"] },
+    { "text": "merge PDFs in Documents into combined.pdf", "intents": ["pdf"] },
+    { "text": "split report.pdf into pages", "intents": ["pdf"] },
+    { "text": "make a pdf from images in Desktop", "intents": ["pdf", "image"] },
+    { "text": "convert all HEIC in Pictures to jpg", "intents": ["image"] },
+    { "text": "resize images in Desktop to 1200 px", "intents": ["image"] },
+    { "text": "move PDFs from Downloads to Documents", "intents": ["move", "pdf"] },
+    { "text": "move images from Downloads to Pictures", "intents": ["move", "image"] },
+    { "text": "copy screenshots from Desktop to Documents", "intents": ["copy", "image"] },
+    { "text": "create folder Receipts in Documents", "intents": ["folder"] },
+    { "text": "sort Downloads by type", "intents": ["sort", "folder"] },
+    { "text": "sort Pictures by month", "intents": ["sort", "image"] },
+    { "text": "add date prefix to files in Downloads", "intents": ["rename"] },
+    { "text": "replace spaces with dashes in files in Downloads", "intents": ["rename"] },
+    { "text": "number PDFs in Scans as scan-01, scan-02", "intents": ["rename", "pdf"] },
+    { "text": "lowercase file names in Downloads", "intents": ["rename"] },
+    { "text": "delete dmg files from Downloads", "intents": ["trash"] },
+    { "text": "clean up Downloads older than 90 days", "intents": ["trash"] },
+    { "text": "list files in Downloads larger than 500 MB", "intents": ["read"] },
+    { "text": "count files in Downloads", "intents": ["read"] },
+    { "text": "how big is Downloads", "intents": ["read"] },
+    { "text": "find duplicates in Downloads", "intents": ["read", "copy"] },
+    { "text": "undo last", "intents": ["undo"] }
+  ]
+}

@@ -253,6 +253,9 @@ pub(crate) fn prepare_parsed(
         }
         return Ok((intent.clone(), false));
     }
+    if let Ok(intent @ (Intent::SortSelectionByType | Intent::SortSelectionByMonth)) = parsed {
+        return Ok((intent.clone(), snapshot.is_some()));
+    }
     if let Some(snapshot) = snapshot
         && let Some(intent) = parse_followup(text, snapshot).map_err(PrepareError::Problem)?
     {

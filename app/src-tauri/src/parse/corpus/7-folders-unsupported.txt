@@ -9,6 +9,16 @@ create folder Invoices/2026 in Documents => {"intent":"create_folders","names":[
 create a folder on the desktop => !miss
 sort the screenshots by month => {"intent":"sort_by_month","folder":"screenshots"}
 organize Downloads by type => {"intent":"sort_by_type","folder":"Downloads"}
+sort by type => {"intent":"sort_selection_by_type"}
+sort these by type => {"intent":"sort_selection_by_type"}
+sort these files by type => {"intent":"sort_selection_by_type"}
+sort the selected files by type => {"intent":"sort_selection_by_type"}
+organize these by file type => {"intent":"sort_selection_by_type"}
+group them by kind => {"intent":"sort_selection_by_type"}
+sort by month => {"intent":"sort_selection_by_month"}
+sort the selected files by month => {"intent":"sort_selection_by_month"}
+sort "These" by type => {"intent":"sort_by_type","folder":"These"}
+sort these by type including subfolders => !hard
 sort Pictures by year => !miss
 sort my Desktop by date => {"intent":"sort_by_month","folder":"Desktop"}
 

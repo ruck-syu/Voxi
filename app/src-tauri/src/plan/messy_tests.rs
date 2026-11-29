@@ -410,6 +410,64 @@ fn finder_selected_photos_become_one_zip_named_images() {
 }
 
 #[test]
+fn sort_finder_selection_groups_only_selected_files_beside_their_sources() {
+    // Issue #29: "sort by type" with files selected in Finder.
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let trip = roots.downloads().join("Trip");
+    let subfolder = trip.join("Unsorted");
+    fs::create_dir_all(&subfolder).unwrap();
+    let photo = trip.join("beach.jpg");
+    let ticket = trip.join("ticket.pdf");
+    let other_photo = roots.desktop().join("sunset.png");
+    for path in [&photo, &ticket, &other_photo, &trip.join("other.pdf"), &subfolder.join("nested.jpg")] {
+        fs::write(path, b"demo").unwrap();
+    }
+    let (paths, notice) =
+        crate::finder_selection::accept(roots, vec![photo.clone(), ticket.clone(), other_photo.clone(), subfolder]).unwrap();
+    assert!(notice.unwrap().contains("1 folder left out"));
+    let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let command = "sort by type";
+    let (intent, uses_selection) = crate::scope::prepare(command, Some(&snapshot)).unwrap();
+    assert!(uses_selection);
+    let planned = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap();
+    let Planned::Steps { actions, .. } = planned else { panic!("expected a sort preview") };
+    assert_eq!(
+        actions,
+        [
+            Action::CreateFolder { path: trip.join("Images") },
+            Action::Move { from: photo, to: trip.join("Images/beach.jpg") },
+            Action::CreateFolder { path: trip.join("PDFs") },
+            Action::Move { from: ticket, to: trip.join("PDFs/ticket.pdf") },
+            Action::CreateFolder { path: roots.desktop().join("Images") },
+            Action::Move { from: other_photo, to: roots.desktop().join("Images/sunset.png") },
+        ]
+    );
+    assert!(
+        matches!(Planner::new(roots, &choices).plan(&intent, &history), Err(Stop::Problem(message)) if message.contains("Select files in Finder"))
+    );
+
+    let (intent, uses_selection) = crate::scope::prepare("sort these by month", Some(&snapshot)).unwrap();
+    assert!(uses_selection);
+    let planned = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap();
+    let Planned::Steps { actions, .. } = planned else { panic!("expected a month sort preview") };
+    let moved: Vec<_> = actions
+        .into_iter()
+        .filter_map(|action| match action {
+            Action::Move { from, to } => {
+                let month = created(&from).unwrap().format("%Y-%m").to_string();
+                assert_eq!(to, from.parent().unwrap().join(month).join(file_name(&from)));
+                Some(from)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved, snapshot.paths());
+}
+
+#[test]
 fn zip_with_named_filter_archives_only_matching_files() {
     let fixture = MessyMac::new();
     let roots = fixture.roots();

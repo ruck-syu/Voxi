@@ -292,6 +292,9 @@ impl<'a> Planner<'a> {
             Intent::CreateFolders { names, parent } => self.create_folders(names, parent.as_deref())?.0,
             Intent::SortByType { folder, include_subfolders } => self.sort(folder, true, *include_subfolders)?,
             Intent::SortByMonth { folder, include_subfolders } => self.sort(folder, false, *include_subfolders)?,
+            Intent::SortSelectionByType | Intent::SortSelectionByMonth => {
+                self.sort_selection(matches!(intent, Intent::SortSelectionByType))?
+            }
             Intent::ConvertImage { src, format } => self.convert(src, *format)?,
             Intent::ResizeImage { src, width } => self.resize(src, *width)?,
             Intent::MergePdf { src, output } => self.merge(src, output)?,
@@ -1512,11 +1515,29 @@ impl<'a> Planner<'a> {
                 plural(nested, "file was", "files were")
             ));
         }
-        let sorted_name = file_name(&dir);
+        let moved = self.sort_files(&paths, Some(&dir), by_type)?;
+        let how = if by_type { "type" } else { "month" };
+        Ok(format!("Sort {moved} {} in {} by {how}", plural(moved, "file", "files"), file_name(&dir)))
+    }
+
+    fn sort_selection(&mut self, by_type: bool) -> Result<String, Stop> {
+        let how = if by_type { "type" } else { "month" };
+        if self.scope.as_ref().is_none_or(|scope| scope.summary().count == 0) {
+            return problem(format!("Select files in Finder and open them in Voxi, or name a folder, such as “sort Downloads by {how}”."));
+        }
+        let src = Source::Set { folder: None, filter: Filter { file_type: Some(FileType::Files), ..Default::default() } };
+        let (paths, _) = self.expand_nonempty(&src)?;
+        let moved = self.sort_files(&paths, None, by_type)?;
+        Ok(format!("Sort {moved} {} by {how}", plural(moved, "selected file", "selected files")))
+    }
+
+    fn sort_files(&mut self, paths: &[PathBuf], folder: Option<&Path>, by_type: bool) -> Result<usize, Stop> {
         let mut left = 0;
         let mut moved = 0;
-        for p in &paths {
+        for p in paths {
             self.check(p)?;
+            let dir = folder.or_else(|| p.parent()).ok_or_else(|| Stop::Problem("The file has no parent folder.".into()))?;
+            let sorted_name = file_name(dir);
             let sub = if by_type {
                 match type_folder(p, &sorted_name) {
                     Some(s) => s,
@@ -1540,7 +1561,7 @@ impl<'a> Planner<'a> {
             if self.in_hidden_tree(&dest) || self.in_package(&dest) {
                 return problem(format!(
                     "“{sub}” in {} leads into a hidden folder or a macOS package, so Voxi won't sort into it.",
-                    file_name(&dir)
+                    sorted_name
                 ));
             }
             if p.parent().is_some_and(|parent| fsx::same_file(parent, &dest)) {
@@ -1554,8 +1575,7 @@ impl<'a> Planner<'a> {
         if left > 0 {
             self.warnings.push(format!("{left} {} with no matching group stay where they are.", plural(left, "file", "files")));
         }
-        let how = if by_type { "type" } else { "month" };
-        Ok(format!("Sort {moved} {} in {} by {how}", plural(moved, "file", "files"), file_name(&dir)))
+        Ok(moved)
     }
 
     fn convert(&mut self, src: &Source, format: ImageFormat) -> Result<String, Stop> {

@@ -282,6 +282,8 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_subfolders: bool,
     },
+    SortSelectionByType,
+    SortSelectionByMonth,
     ConvertImage {
         src: Source,
         format: ImageFormat,

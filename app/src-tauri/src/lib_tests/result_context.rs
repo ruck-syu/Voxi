@@ -2186,6 +2186,31 @@ fn a_finder_selection_becomes_the_list_that_these_refers_to() {
 }
 
 #[test]
+fn finder_selection_sort_previews_moves_and_undo_restores_the_layout() {
+    let f = Fixture::new();
+    let photo = f.write("Downloads/Trip/beach.jpg");
+    let ticket = f.write("Downloads/Trip/ticket.pdf");
+    let unselected = f.write("Downloads/Trip/other.pdf");
+    let images = f.home.join("Downloads/Trip/Images");
+    let pdfs = f.home.join("Downloads/Trip/PDFs");
+    assert!(take_selection(&f.state, vec![photo.clone(), ticket.clone()]).1.is_none());
+    let Outcome::Plan { id, total, scope_notice, .. } = f.command("sort by type") else { panic!("expected a sort preview") };
+    assert_eq!(total, 4);
+    assert_eq!(scope_notice.as_deref(), Some("Using your Finder selection."));
+    assert!(photo.exists() && ticket.exists() && !images.exists() && !pdfs.exists());
+
+    let sorted = confirm_input(&f.state, id).unwrap();
+    assert!(sorted.error.is_none() && sorted.undoable, "{sorted:?}");
+    assert!(images.join("beach.jpg").exists() && pdfs.join("ticket.pdf").exists() && unselected.exists());
+    assert!(!photo.exists() && !ticket.exists());
+
+    let Outcome::Plan { id, is_undo: true, .. } = f.command("undo") else { panic!("expected an undo preview") };
+    let undone = confirm_input(&f.state, id).unwrap();
+    assert!(undone.error.is_none(), "{undone:?}");
+    assert!(photo.exists() && ticket.exists() && unselected.exists() && !images.exists() && !pdfs.exists());
+}
+
+#[test]
 fn demo_finder_selection_preview_uses_its_own_notice() {
     let fixture = Fixture::new();
     let first = fixture.write("Downloads/Voxi Demo/first.pdf");

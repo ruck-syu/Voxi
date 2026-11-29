@@ -39,6 +39,39 @@ cd app/src-tauri && HELDOUT=heldout-3 cargo test --lib heldout -- --ignored --no
 A set stops measuring accuracy once it has been used to fix something, so write
 a new one before changing the parser.
 
+### Finder selection bench
+
+Run the macOS bench with a status line for each case:
+
+```bash
+cd app/src-tauri
+env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib finder_selection_bench -- --nocapture
+```
+
+Add a row to the [case table](../app/src-tauri/src/lib_tests/finder_selection_cases.json).
+Supply a unique `name`, a list of `files`, the `selected` paths in Finder order,
+and the spoken `command`. Paths are relative to the temporary home, under
+`Desktop`, `Documents`, `Downloads`, or `Pictures`. Parent directories are
+created automatically. Use `directories` for empty folders. `.png` files
+contain a tiny valid image. Other input files contain their path as text.
+
+- For an action, list the `expect.plan` rows in preview order as `[kind, primary, detail substring]`.
+  Use `expect.remove` for paths that disappear and `expect.add` for outputs.
+  An output can be `{"from": "Downloads/source.txt"}`, `{"pdf_pages": 2}`,
+  `{"zip_entries": ["file.txt"]}`, `"jpeg"`, or `"directory"`. ZIP member
+  checking skips macOS metadata. Use `.Trash/filename` for trashed files.
+  Every other entry must stay unchanged, and undo must restore the original
+  layout and file contents in all four folders.
+- For a refusal, use `expect.problem` for a message substring or
+  `expect.not_understood` for the echoed command. Use `selection_notice` for
+  a Finder handoff notice such as a skipped folder or an empty selection.
+- Set `local_model` to `true` for a model-dependent case. Run with
+  `VOXI_PLAN_MODEL_DIR=/path/to/local/package` in place of the `env -u` prefix
+  to include it. A missing package skips those rows.
+- For a known bug, add `known_failure` with a one-line `reason` and the current
+  `error_contains` substring. The test fails on a changed error or an unexpected
+  pass, so the marker can be removed once the case passes.
+
 ### Converting wrong-result feedback to test candidates
 
 Developers can turn local wrong-result reports into parser test candidates with

@@ -1,6 +1,12 @@
 use super::*;
 use plan_model::RoutingMode::{Fallback, Legacy};
 use std::{cell::Cell, fs};
+
+#[path = "finder_selection_bench.rs"]
+mod finder_selection_bench;
+
+const FIXTURE_FOLDERS: [&str; 4] = ["Downloads", "Desktop", "Documents", "Pictures"];
+
 struct Fixture {
     _temp: tempfile::TempDir,
     home: PathBuf,
@@ -11,7 +17,7 @@ impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let home = fsx::canonical(temp.path());
-        for folder in ["Downloads", "Desktop", "Documents", "Pictures"] {
+        for folder in FIXTURE_FOLDERS {
             fs::create_dir(home.join(folder)).unwrap();
         }
         let state = AppState {

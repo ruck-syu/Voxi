@@ -1,0 +1,9 @@
+# Selection sort nouns and safety checks without an active selection.
+sort what I picked by type => {"intent":"sort_selection_by_type"}
+could you sort the selected ones into folders by type? => {"intent":"sort_selection_by_type"}
+sort my selection by creation month => {"intent":"sort_selection_by_month"}
+group the highlighted ones by month => {"intent":"sort_selection_by_month"}
+sort "The Selected Ones" by type => {"intent":"sort_by_type","folder":"The Selected Ones"}
+sort these PDFs by type => !
+delete what I picked permanently => !hard
+reveal the first one => !

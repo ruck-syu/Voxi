@@ -378,6 +378,34 @@ fn finder_transfers_resolve_existing_folders_and_create_only_the_leaf() {
 }
 
 #[test]
+fn finder_references_keep_type_and_position_across_folders() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let ticket = roots.downloads().join("Voxi Demo/Ticket.pdf");
+    let photo = roots.home.join("Pictures/会議 notes.png");
+    fs::create_dir_all(ticket.parent().unwrap()).unwrap();
+    for path in [&ticket, &photo, &ticket.with_file_name("Unselected.pdf")] {
+        fs::write(path, b"fixture").unwrap();
+    }
+    let snapshot = crate::scope::Snapshot::capture(vec![photo.clone(), ticket.clone()], crate::finder_selection::LABEL.into()).unwrap();
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let plan = |command| {
+        let (intent, scoped) = crate::scope::prepare(command, Some(&snapshot)).unwrap();
+        assert!(scoped, "{command}");
+        Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap()
+    };
+    for command in ["copy the PDF I picked to Documents", "copy the second selected file to Documents", "copy #2 to Documents"] {
+        let Planned::Steps { actions, .. } = plan(command) else { panic!("{command}: expected a preview") };
+        assert_eq!(actions, [Action::Copy { from: ticket.clone(), to: roots.home.join("Documents/Ticket.pdf") }]);
+    }
+    let Planned::Direct { action, .. } = plan("reveal the first one") else { panic!("expected a Finder action") };
+    assert_eq!(action, Action::OpenInFinder { path: photo, reveal: true });
+    assert!(crate::scope::prepare("delete what I picked permanently", Some(&snapshot)).is_err());
+    assert!(crate::scope::prepare("rename this to completed", Some(&snapshot)).is_err());
+}
+
+#[test]
 fn finder_selected_photos_become_one_zip_named_images() {
     // Issue #29: "create a zip using these photos" with photos selected in Finder.
     let fixture = MessyMac::new();

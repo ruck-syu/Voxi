@@ -3,11 +3,9 @@ use crate::{
     model::{Action, FileType, Filter, Intent, Source},
     parse,
 };
-use regex::Regex;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 
 #[derive(Clone)]
@@ -134,88 +132,109 @@ pub(crate) fn is_nested_in(path: &Path, folder: &Path) -> bool {
 }
 
 const MARKER: &str = "__voxi_result_reference__";
-static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-    r"(?i)\b(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\s+(?:files?|items?|ones?|1)|(?:file|item|number)\s+\d+|(?:these|those|listed|search|selected|chosen|highlighted)\s+(?:files|items|results|images|photos|pictures|pics|pdfs|videos|documents|docs|screenshots|archives|zips|installers|audio)|them|these|those|results|everything|all|it|file|\d+)\b"
-).unwrap()
-});
-
 /// Only source arguments are substituted. Quoted names and destinations remain literal.
 pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>, String> {
-    crate::parse::check_length(text).map_err(|_| "That command is too long.".to_string())?;
-    let (cleaned, subfolders) = parse::split_subfolders(&parse::phrase::normalize(text));
+    parse::check_length(text).map_err(|_| "That command is too long.".to_string())?;
+    let normalized = parse::phrase::normalize(text);
+    if !parse::allows_scoped_reference(&normalized) {
+        return Ok(None);
+    }
+    let (cleaned, subfolders) = parse::split_subfolders(&normalized);
     let Some(unquoted) = parse::phrase::unquoted_text(&cleaned) else { return Ok(None) };
-    for matched in REFERENCES.find_iter(&unquoted) {
+    for reference in parse::selection::REFERENCES.captures_iter(&unquoted) {
+        let matched = reference.get(0).unwrap();
         let replacement = format!("{}\"{MARKER}\"{}", &cleaned[..matched.start()], &cleaned[matched.end()..]);
         let Ok(mut intent) = parse::parse(&replacement) else { continue };
-        if !matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == MARKER) {
+        let target_reference = matches!(&intent, Intent::Reveal { target } | Intent::Size { folder: target } if target == MARKER);
+        if !target_reference && !matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == MARKER) {
             continue;
         }
         let only_subfolders = subfolders == parse::Subfolders::Only;
         let boundary = matches!(subfolders, parse::Subfolders::Only | parse::Subfolders::NeedsFolder)
             .then(|| subfolder_boundary(snapshot.folder.as_deref()))
             .transpose()?;
-        let reference = matched.as_str().to_ascii_lowercase();
-        let mut words = reference.split_whitespace();
-        let first = words.next().unwrap_or("");
-        let word = if matches!(first, "file" | "item" | "number") { words.next().unwrap_or(first) } else { first };
-        let position = match word {
-            "first" => Some(0),
-            "second" => Some(1),
-            "third" => Some(2),
-            "fourth" => Some(3),
-            "fifth" => Some(4),
-            "sixth" => Some(5),
-            "seventh" => Some(6),
-            "eighth" => Some(7),
-            "ninth" => Some(8),
-            "tenth" => Some(9),
-            "last" => snapshot.entries.iter().take(200).rposition(|e| !e.removed),
-            "it" | "file" => {
-                if snapshot.entries.iter().filter(|e| !e.removed).count() != 1 {
-                    return Err("Name a file or its position in the displayed list, such as “the first file”.".into());
+        let (file_type, ext) =
+            parse::selection::type_noun(&reference).and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
+        let plain = matched.as_str().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
+        let positional = ["ordinal", "number", "index", "hash"].into_iter().find_map(|key| reference.name(key));
+        let single = reference.name("single").is_some() || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files;
+        let source = if let Some(word) = positional {
+            let entry = snapshot.position(word.as_str())?;
+            if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
+                return Err("That file isn't in a subfolder of the listed folder.".into());
+            }
+            Source::item(&entry.path.to_string_lossy())
+        } else if single || target_reference {
+            let mut entries = snapshot.entries.iter().filter(|entry| {
+                if entry.removed {
+                    return false;
                 }
-                snapshot.entries.iter().position(|e| !e.removed)
-            }
-            n if n.chars().next().is_some_and(|c| c.is_ascii_digit()) => {
-                let number: String = n.chars().take_while(char::is_ascii_digit).collect();
-                number.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
-            }
-            _ => None,
-        };
-        let is_position = position.is_some() || word == "last" || word.chars().next().is_some_and(|c| c.is_ascii_digit());
-        let source = if is_position {
-            let entry = position
-                .filter(|p| *p < 200)
-                .and_then(|p| snapshot.entries.get(p))
-                .filter(|e| !e.removed)
-                .ok_or("That position isn't in the displayed results. Name a listed file or run another list command.")?;
+                let extension = entry.path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+                file_type.accepts_ext(&extension) && ext.as_ref().is_none_or(|ext| ext.contains(&extension))
+            });
+            let entry = entries
+                .next()
+                .filter(|_| entries.next().is_none())
+                .ok_or("Name a file or its position in the displayed list, such as “the first file”.")?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
             Source::item(&entry.path.to_string_lossy())
         } else {
-            // "these images" keeps only the listed images; "these files" keeps all.
-            let file_type = reference
-                .split_whitespace()
-                .nth(1)
-                .filter(|noun| !matches!(*noun, "files" | "items" | "results"))
-                .and_then(parse::phrase::type_word)
-                .map_or(FileType::Files, |(file_type, _)| file_type);
             Source::Set {
                 folder: None,
                 filter: Filter {
                     file_type: Some(file_type),
+                    ext,
                     include_subfolders: subfolders != parse::Subfolders::None,
                     only_subfolders,
                     ..Default::default()
                 },
             }
         };
-        intent.replace_source(source);
+        match (&mut intent, &source) {
+            (Intent::Reveal { target } | Intent::Size { folder: target }, Source::Item { name, .. }) => target.clone_from(name),
+            _ => intent.replace_source(source),
+        }
         return Ok(Some(intent));
     }
     Ok(None)
+}
+
+impl Snapshot {
+    fn position(&self, word: &str) -> Result<&Entry, String> {
+        const ORDINALS: &[&str] = &[
+            "first",
+            "second",
+            "third",
+            "fourth",
+            "fifth",
+            "sixth",
+            "seventh",
+            "eighth",
+            "ninth",
+            "tenth",
+            "eleventh",
+            "twelfth",
+            "thirteenth",
+            "fourteenth",
+            "fifteenth",
+        ];
+        let word = word.to_ascii_lowercase();
+        let entries = self.entries.iter().take(200);
+        let index = || {
+            ORDINALS
+                .iter()
+                .position(|ordinal| *ordinal == word)
+                .or_else(|| word.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<usize>().ok()?.checked_sub(1))
+        };
+        let entry = if word == "last" {
+            entries.rev().find(|entry| !entry.removed)
+        } else {
+            index().and_then(|index| entries.clone().nth(index)).filter(|entry| !entry.removed)
+        };
+        entry.ok_or_else(|| "That position isn't in the displayed results. Name a listed file or run another list command.".into())
+    }
 }
 
 /// Why `prepare` produced no intent.

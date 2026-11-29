@@ -3,17 +3,13 @@
 use super::{
     Pattern, RefusalReason, cap, checked_pat, pat,
     phrase::{bad_destination, clean_name, folder_target, split_arguments, starts_with_non_name_word, syntax_text, unquoted_text},
+    selection,
 };
 use crate::model::Intent;
 use regex::Regex;
 use std::sync::LazyLock;
 
 static LIST_SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*,\s*(?:and\s+)?|\s+and\s+").unwrap());
-/// Words that point at the Finder selection or result list, never a folder.
-/// Quoted names (`sort "Files" by type`) stay literal folders.
-static SELECTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:all|(?:all\s+(?:of\s+)?)?(?:(?:the|my)\s+)?(?:them|these|those|everything|selection|selected|chosen|highlighted|(?:(?:these|those|selected|chosen|highlighted|listed)\s+)?(?:files|items|results)))$").unwrap()
-});
 /// A typed selection such as "selected photos": not a folder name, and not
 /// supported as a type filter, so it misses instead of sorting a folder.
 static TYPED_SELECTION: LazyLock<Regex> =
@@ -132,12 +128,12 @@ pub fn patterns() -> Vec<Pattern> {
         pat("create_named_folders_before_location", r"^(?:create|make|add|new)\s+(.+)$", |c| names_before_location(&cap(c, 1)?)),
         checked_pat(
             "sort",
-            r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)(?:\s+(.+?))?\s+(?:by|into)\s+(type|types|kind|file\s+type|extension|month|months|date)(?:\s+folders?)?(?P<recursive>\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",
+            r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)(?:\s+(.+?))?\s+(?:by\s+|into\s+(?:folders?\s+by\s+)?)(type|types|kind|file\s+type|extension|(?:creation\s+)?month|months|date)(?:\s+folders?)?(?P<recursive>\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",
             |c| {
                 let by = c.get(2)?.as_str().to_ascii_lowercase();
-                let by_month = by.starts_with("month") || by == "date";
+                let by_month = by.contains("month") || by == "date";
                 let include_subfolders = c.name("recursive").is_some();
-                let Some(raw) = c.get(1).map(|m| m.as_str().trim()).filter(|target| !SELECTION.is_match(target)) else {
+                let Some(raw) = c.get(1).map(|m| m.as_str().trim()).filter(|target| !selection::whole(target)) else {
                     return Some(if include_subfolders {
                         Err(RefusalReason::UnsupportedFilter)
                     } else if by_month {
@@ -146,7 +142,7 @@ pub fn patterns() -> Vec<Pattern> {
                         Ok(Intent::SortSelectionByType)
                     });
                 };
-                if TYPED_SELECTION.is_match(raw) {
+                if selection::explicit(raw) || TYPED_SELECTION.is_match(raw) {
                     return None;
                 }
                 let folder = match folder_target(raw) {

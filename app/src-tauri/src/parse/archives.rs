@@ -1,7 +1,7 @@
 //! Zip and unzip (run with macOS `ditto`).
 
 use super::{Pattern, RefusalReason, cap, checked_pat, pat, phrase::clean_name, src};
-use crate::model::{ARCHIVE_EXTS, Intent, Source};
+use crate::model::{ARCHIVE_EXTS, Intent};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -46,11 +46,14 @@ pub fn patterns() -> Vec<Pattern> {
             r#"^(?:(?:make|create|build|generate)\s+(?:an?\s+)?|create\s+1\s+)(?:single\s+)?(?:zip(?:\s+(?:archive|file))?|archive)\s+(?:from|of|out\s+of|with|using)\s+(.+?)(?:\s+(?:(?:into|as)\s+(.+)|(?:called|named)\s+((?:"[^"]+\.zip"|'[^']+\.zip'|\S+\.zip))))?$"#,
             |c| Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).or_else(|| cap(c, 3)).and_then(|s| output(&s)) }),
         ),
-        pat("turn_into_zip", r"^(?:turn|convert|combine|pack|bundle|put)\s+(.+?)(?:\s+together)?\s+(?:into|to)\s+(.+)$", |c| {
-            let target = cap(c, 2)?;
+        pat("turn_into_zip", r"^(turn|convert|combine|pack|bundle|put)\s+(.+?)(?:\s+together)?\s+(?:into|to)\s+(.+)$", |c| {
+            let target = cap(c, 3)?;
+            if c[1].eq_ignore_ascii_case("put") && target.eq_ignore_ascii_case("zip") {
+                return None;
+            }
             let captures = ZIP_TARGET.captures(&target)?;
             let output = captures.get(1).map(|name| clean_name(name.as_str()));
-            Some(Intent::Zip { src: src(c, 1)?, output })
+            Some(Intent::Zip { src: src(c, 2)?, output })
         }),
         checked_pat("zip", r"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:into|to|as)\s+(.+))?$", |c| {
             let target = cap(c, 2);
@@ -65,7 +68,7 @@ pub fn patterns() -> Vec<Pattern> {
 fn unsupported_format(raw: &str) -> bool {
     // A requested archive format is different from a filename stem, even
     // though Voxi can give a ZIP that stem when it is quoted explicitly.
-    let word = raw.split_whitespace().find(|word| !["a", "an", "one", "1"].iter().any(|a| word.eq_ignore_ascii_case(a)));
+    let word = raw.split_whitespace().find(|word| !["a", "an", "one", "1", "single"].iter().any(|a| word.eq_ignore_ascii_case(a)));
     word.is_some_and(|word| {
         let ext = word.rsplit_once('.').map_or(word, |(_, ext)| ext.trim_end_matches(['"', '\'']));
         !ext.eq_ignore_ascii_case("zip") && ARCHIVE_EXTS.iter().any(|format| ext.eq_ignore_ascii_case(format))

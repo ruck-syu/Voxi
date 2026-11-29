@@ -1320,7 +1320,7 @@ fn parse_source_inner(phrase: &str) -> Option<Source> {
         return None;
     }
     let name = clean_item(&head);
-    if name.is_empty() || vague(&name) {
+    if name.is_empty() || vague(&name) || super::selection::whole(&name) {
         return None;
     }
     Some(Source::Item { name, folder })

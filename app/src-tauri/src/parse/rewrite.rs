@@ -234,7 +234,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         // "give X the new name Y" -> "rename X to Y" (normalize already dropped "the")
         (r"(?i)^give\s+(.+?)\s+(?:a\s+)?new\s+name\s+(.+)$", "rename $1 to $2"),
         (r"(?i)^(?:set|change)\s+its\s+name\s+to\s+(.+)$", "rename it to $1"),
-        (r"(?i)^(?:add|put|place)\s+(.+?)\s+at\s+(?:the\s+)?(?:start|beginning)\s+of\s+(.+)$", "add prefix $1 to $2"),
+        (r#"(?i)^(?:add|put|place)\s+("[^"]+"|'[^']+'|\S+)\s+(?:at|to)\s+(?:the\s+)?(?:start|beginning)\s+of\s+(.+)$"#, "add prefix $1 to $2"),
         (r"(?i)^put\s+(?:the\s+)?contents\s+of\s+(.+?)\s+(?:in|into)\s+(.+)$", "unzip $1 into $2"),
         // "put/stick a date in front of X", "stick a date prefix on X"
         (r"(?i)^(?:put|stick|add|place)\s+(?:a\s+)?date(?:\s+prefix)?\s+(?:in\s+front\s+of|on|before|to)\s+(.+)$", "add date prefix to $1"),
@@ -245,6 +245,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^(?:i\s+need\s+)?(?:the\s+)?(?:number|count)\s+of\s+(.+)$", "how many $1"),
         // "make IMG.heic into a jpeg" -> "convert IMG.heic to jpeg"
         (r"(?i)^make\s+(.+?)\s+into\s+(?:a\s+)?(png|jpe?g|webp|heic)\b(.*)$", "convert $1 to $2$3"),
+        (r"(?i)^make\s+(.+?)\s+(png|jpe?g|webp|heic)s$", "convert $1 to $2"),
         // "pull pages 2 to 5 out of report.pdf" -> "extract pages 2 to 5 from report.pdf"
         (r"(?i)^pull\s+(pages?\s+.+?)\s+out\s+of\s+(.+)$", "extract $1 from $2"),
         (r"(?i)\s+and\s+save\s+(?:it\s+|them\s+)?as\s+", " as "),

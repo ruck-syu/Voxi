@@ -85,5 +85,8 @@ pub fn patterns() -> Vec<Pattern> {
             Some(Intent::Duplicate { src: src(c, 1)? })
         }),
         pat("copy_here", r"^copy\s+(.+?)\s+here$", |c| Some(Intent::Duplicate { src: src(c, 1)? })),
+        checked_pat("move_to_named_root", r#"^move\s+("[^"]+"|'[^']+')\s+(Desktop|Downloads|Documents|Pictures)$"#, |c| {
+            transfer(&cap(c, 1)?, &cap(c, 2)?, false)
+        }),
     ]
 }

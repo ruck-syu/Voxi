@@ -172,7 +172,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         // otherwise "put PDFs together" reaches the PDF merge shorthand.
         (r"(?i)^put\s+(.+?)\s+(?:together\s+)?(?:into|as)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+(.+)$", "zip $1 into $2"),
         // "compress X into a zip called Y.zip" -> "compress X into Y.zip"
-        (r"(?i)\s+(?:into|as|to)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+", " into "),
+        (r"(?i)^((?:zip|compress|archive)\s+.+?)\s+(?:into|as|to)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+", "$1 into "),
+        (r"(?i)^(zip)\s+(.+?)\s+(?:up|together)$", "$1 $2"),
         // "number PDFs as scan-01 and scan-02" -> "number PDFs as scan-01"
         (r"(?i)^(number\s+.+?\s+(?:as|like)\s+\S+?)(?:,\s*|\s+and\s+|\s*,\s*and\s+)\S+.*$", "$1"),
         // "find where report.pdf is" -> "show me where report.pdf is"
@@ -209,6 +210,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^zap\s+", "delete "),
         (r"(?i)^(?:toss|chuck|clear\s+out|ditch|dump)\s+(.+?)\s+out\s+of\s+(.+)$", "delete $1 from $2"),
         (r"(?i)^(?:toss|chuck|throw|ditch|dump)\s+(.+?)\s+(?:out|away)$", "delete $1"),
+        (r"(?i)^(?:throw\s+out|get\s+rid\s+of)\s+(.+)$", "delete $1"),
         (r"(?i)^(?:toss|chuck|clear\s+out|ditch)\s+", "delete "),
         (r"(?i)^clean\s+(.+?)\s+up$", "clean up $1"),
         // "what pdfs are in Downloads", "pull up the PDFs in Downloads" -> "list ..."
@@ -231,6 +233,9 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^(.+?)\s+should\s+be\s+(?:called|named|renamed\s+to)\s+(.+)$", "rename $1 to $2"),
         // "give X the new name Y" -> "rename X to Y" (normalize already dropped "the")
         (r"(?i)^give\s+(.+?)\s+(?:a\s+)?new\s+name\s+(.+)$", "rename $1 to $2"),
+        (r"(?i)^(?:set|change)\s+its\s+name\s+to\s+(.+)$", "rename it to $1"),
+        (r"(?i)^(?:add|put|place)\s+(.+?)\s+at\s+(?:the\s+)?(?:start|beginning)\s+of\s+(.+)$", "add prefix $1 to $2"),
+        (r"(?i)^put\s+(?:the\s+)?contents\s+of\s+(.+?)\s+(?:in|into)\s+(.+)$", "unzip $1 into $2"),
         // "put/stick a date in front of X", "stick a date prefix on X"
         (r"(?i)^(?:put|stick|add|place)\s+(?:a\s+)?date(?:\s+prefix)?\s+(?:in\s+front\s+of|on|before|to)\s+(.+)$", "add date prefix to $1"),
         // "put/stick (prefix) 2026- in front of/on X" -> "add prefix 2026- to X"

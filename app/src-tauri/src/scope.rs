@@ -1,7 +1,7 @@
 //! Session-local snapshots of complete, ordered list results.
 use crate::{
     model::{Action, FileType, Filter, Intent, Source},
-    parse,
+    parse::{self, selection::MARKER},
 };
 use std::{
     fs,
@@ -131,7 +131,6 @@ pub(crate) fn is_nested_in(path: &Path, folder: &Path) -> bool {
     crate::fsx::canonical(path).parent().is_some_and(|parent| parent != folder && parent.starts_with(folder))
 }
 
-const MARKER: &str = "__voxi_result_reference__";
 /// Only source arguments are substituted. Quoted names and destinations remain literal.
 pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>, String> {
     parse::check_length(text).map_err(|_| "That command is too long.".to_string())?;
@@ -140,6 +139,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         return Ok(None);
     }
     let (cleaned, subfolders) = parse::split_subfolders(&normalized);
+    let cleaned = if snapshot.label == crate::finder_selection::LABEL { finder_shorthand(&cleaned).unwrap_or(cleaned) } else { cleaned };
     let Some(unquoted) = parse::phrase::unquoted_text(&cleaned) else { return Ok(None) };
     for reference in parse::selection::REFERENCES.captures_iter(&unquoted) {
         let matched = reference.get(0).unwrap();
@@ -157,7 +157,9 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             parse::selection::type_noun(&reference).and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
         let plain = matched.as_str().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
         let positional = ["ordinal", "number", "index", "hash"].into_iter().find_map(|key| reference.name(key));
-        let single = reference.name("single").is_some() || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files;
+        let single = reference.name("single").is_some()
+            || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files
+            || matches!(intent, Intent::Rename { .. } | Intent::Reveal { .. });
         let source = if let Some(word) = positional {
             let entry = snapshot.position(word.as_str())?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
@@ -199,6 +201,22 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         return Ok(Some(intent));
     }
     Ok(None)
+}
+
+fn finder_shorthand(text: &str) -> Option<String> {
+    let canonical = parse::canonical_in_scope(text);
+    let lower = canonical.to_ascii_lowercase();
+    let words = lower.strip_prefix("to ").unwrap_or(&lower);
+    let command = match words {
+        "pdf" => "make a PDF from these",
+        "zip" | "compress" => "zip these",
+        "unzip" | "extract" | "unpack" => "unzip these",
+        "info" | "file info" | "get info" => "info on these",
+        "size" => "size of these",
+        "png" | "jpg" | "jpeg" | "webp" | "heic" => return Some(format!("convert these to {words}")),
+        _ => return (canonical != text).then_some(canonical),
+    };
+    Some(command.into())
 }
 
 impl Snapshot {

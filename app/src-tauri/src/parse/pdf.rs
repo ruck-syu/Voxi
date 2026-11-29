@@ -58,12 +58,12 @@ pub fn patterns() -> Vec<Pattern> {
         ),
         pat(
             "images_to_pdf",
-            r"^(?:(?:make|create|build|generate)\s+(?:a\s+)?|create\s+1\s+)(?:single\s+)?pdf\s+(?:from|of|out\s+of|with|using)\s+(.+?)(?:\s+(?:into|as|called)\s+(.+\.pdf))?$",
+            r#"^(?:(?:make|create|build|generate)\s+(?:a\s+)?|create\s+1\s+)?(?:single\s+)?pdf\s+(?:from|of|out\s+of|with|using)\s+(.+?)(?:\s+(?:into|as|called|named)\s+(.+\.pdf["']?))?$"#,
             |c| Some(Intent::ImagesToPdf { src: typed_src(c, 1, FileType::Images)?, output: cap(c, 2).map(|s| clean_name(&s)) }),
         ),
         pat(
             "images_into_pdf",
-            r"^(?:turn|convert|combine)\s+(.+?)\s+(?:into|to)\s+(?:a\s+)?(?:single\s+)?pdf(?:\s+(?:called|named)\s+(.+))?$",
+            r"^(?:turn|convert|combine|make|save|put)\s+(.+?)\s+(?:into|to|as|in)\s+(?:(?:a|one|1)\s+)?(?:single\s+)?pdf(?:\s+(?:called|named)\s+(.+))?$",
             |c| Some(Intent::ImagesToPdf { src: typed_src(c, 1, FileType::Images)?, output: cap(c, 2).map(|s| clean_name(&s)) }),
         ),
         pat("merge_pdf", r"^(?:merge|combine|join)\s+(.+?)(?:\s+(?:into|as|to)\s+(.+))?$", |c| {

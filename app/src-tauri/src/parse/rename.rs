@@ -98,8 +98,11 @@ pub fn patterns() -> Vec<Pattern> {
             r"^add\s+(?:a\s+)?(?:date|dates|today's\s+date|creation\s+date)\s+(?:as\s+(?:a\s+)?)?prefix(?:es)?\s+to\s+(.+)$",
             |c| Some(Intent::AddDatePrefix { src: name_source(&cap(c, 1)?)? }),
         ),
-        pat("add_prefix", r"^add\s+(?:a\s+)?prefix\s+(.+?)\s+to\s+(.+)$", |c| {
+        pat("add_prefix", r"^add\s+(?:a\s+|the\s+)?prefix\s+(.+?)\s+to\s+(.+)$", |c| {
             Some(Intent::AddPrefix { src: name_source(&cap(c, 2)?)?, prefix: spoken_suffix(&cap(c, 1)?) })
+        }),
+        pat("prefix", r"^prefix\s+(.+?)\s+with\s+(.+)$", |c| {
+            Some(Intent::AddPrefix { src: name_source(&cap(c, 1)?)?, prefix: spoken_suffix(&cap(c, 2)?) })
         }),
         pat("replace_in_names", r"^replace\s+(.+?)\s+with\s+(.+?)\s+in\s+(.+)$", |c| {
             Some(Intent::ReplaceInNames {
@@ -111,23 +114,38 @@ pub fn patterns() -> Vec<Pattern> {
         pat("remove_from_names", r"^(?:remove|strip)\s+(spaces|dashes|underscores|dots)\s+(?:from|in)\s+(.+)$", |c| {
             Some(Intent::ReplaceInNames { src: name_source(&cap(c, 2)?)?, find: spoken_chars(&cap(c, 1)?), replace: String::new() })
         }),
-        pat("number", r"^(?:number|renumber|sequence)\s+(.+?)\s+(?:as|like|to)\s+(.+)$", |c| {
-            // The first example is a format template. Quotes mark its literal
-            // text, while its trailing digits supply the sequence width.
-            let (base, width) = number_template(&cap(c, 2)?)?;
-            Some(Intent::Number { src: typed_src(c, 1, FileType::Files)?, base, width })
-        }),
+        pat(
+            "number",
+            r"^(?:(?:number|renumber|sequence)\s+(.+?)|rename\s+(.+?)\s+sequentially)\s+(as|like|to|starting\s+at)\s+(.+)$",
+            |c| {
+                // The first example is a format template. Quotes mark its literal
+                // text, while its trailing digits supply the sequence width.
+                let target = cap(c, 4)?;
+                if c[3].eq_ignore_ascii_case("starting at")
+                    && !NUMBERED.captures(&clean_name(&target)).is_some_and(|m| m[2].parse::<usize>() == Ok(1))
+                {
+                    return None;
+                }
+                let (base, width) = number_template(&target)?;
+                Some(Intent::Number { src: typed_src(c, 1, FileType::Files).or_else(|| typed_src(c, 2, FileType::Files))?, base, width })
+            },
+        ),
         // "rename all screenshots to holiday-1, holiday-2" is a sequential
         // batch rename, not one file to one literal new name. It reuses the
         // same numbering planner as "number ... as ...".
         pat("rename_batch", r"^rename\s+(.+?)\s+to\s+(.+)$", |c| {
-            let src = super::phrase::set_source(&cap(c, 1)?)?;
+            let src = parse_source(&cap(c, 1)?)?;
             // "the photo named sunset" is one file, not a set to renumber;
             // a single numbered example ("to Shot-1") stays ambiguous.
             if matches!(&src, Source::Set { filter, .. } if filter.name_contains.is_some() || filter.name_starts_with.is_some()) {
                 return None;
             }
             let target = cap(c, 2)?;
+            if let Source::Item { name, .. } = &src
+                && (name != super::selection::MARKER || !is_number_sequence(&target))
+            {
+                return None;
+            }
             let first = clean_name(target.split(',').next()?.trim());
             if !target.contains(',') && NUMBERED.is_match(first.trim()) {
                 return None;
@@ -153,13 +171,17 @@ pub fn patterns() -> Vec<Pattern> {
             }
             Some(Intent::Rename { src, new_name: clean_name(target) })
         }),
-        pat("give_name", r"^give\s+(.+?)\s+name\s+(.+)$", |c| {
+        pat("give_name", r"^give\s+(.+?)\s+(?:the\s+)?name\s+(.+)$", |c| {
             let src = parse_source(&cap(c, 1)?)?;
             let target = cap(c, 2)?;
             if !matches!(src, Source::Item { .. }) || bad_destination(&target) {
                 return None;
             }
             Some(Intent::Rename { src, new_name: clean_name(&target) })
+        }),
+        pat("call_item", r#"^(?:name|call)\s+("[^"]+"|'[^']+'|\S+\.[a-z0-9]{1,8})\s+(.+)$"#, |c| {
+            let target = cap(c, 2)?;
+            (!bad_destination(&target)).then_some(Intent::Rename { src: super::src(c, 1)?, new_name: clean_name(&target) })
         }),
         pat("set_to_name", r"^set\s+(.+?)\s+to\s+name\s+(.+)$", |c| {
             let src = parse_source(&cap(c, 1)?)?;
@@ -206,5 +228,15 @@ pub fn patterns() -> Vec<Pattern> {
             }
             Some(Intent::Rename { src, new_name: clean_name(target) })
         }),
+        pat("rename_quoted_target", r#"^rename\s+("[^"]+"|'[^']+'|\S+\.[a-z0-9]{1,8})\s+("[^"]+"|'[^']+')$"#, |c| {
+            Some(Intent::Rename { src: super::src(c, 1)?, new_name: clean_name(&cap(c, 2)?) })
+        }),
     ]
+}
+
+fn is_number_sequence(target: &str) -> bool {
+    let values: Vec<_> = target.split(',').map(clean_name).collect();
+    let Some(first) = values.first().and_then(|value| NUMBERED.captures(value)) else { return false };
+    let (base, width) = (&first[1], first[2].len());
+    values.len() > 1 && values.iter().enumerate().all(|(index, value)| *value == format!("{base}{:0width$}", index + 1))
 }

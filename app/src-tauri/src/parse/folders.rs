@@ -126,6 +126,10 @@ pub fn patterns() -> Vec<Pattern> {
             },
         ),
         pat("create_named_folders_before_location", r"^(?:create|make|add|new)\s+(.+)$", |c| names_before_location(&cap(c, 1)?)),
+        pat("put_selection_in_folders", r"^put\s+(.+?)\s+into\s+folders?\s+by\s+(type|kind|month)$", |c| {
+            selection::whole(&cap(c, 1)?)
+                .then(|| if c[2].eq_ignore_ascii_case("month") { Intent::SortSelectionByMonth } else { Intent::SortSelectionByType })
+        }),
         checked_pat(
             "sort",
             r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)(?:\s+(.+?))?\s+(?:by\s+|into\s+(?:folders?\s+by\s+)?)(type|types|kind|file\s+type|extension|(?:creation\s+)?month|months|date)(?:\s+folders?)?(?P<recursive>\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",

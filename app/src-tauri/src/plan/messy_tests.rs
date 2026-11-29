@@ -406,6 +406,44 @@ fn finder_references_keep_type_and_position_across_folders() {
 }
 
 #[test]
+fn finder_action_phrases_keep_outputs_and_scope() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let first = roots.downloads().join("zeta.png");
+    let second = roots.home.join("Pictures/alpha.png");
+    let archive = roots.home.join("Documents/Field Notes.zip");
+    for path in [&first, &second, &archive, &roots.downloads().join("unselected.png")] {
+        fs::write(path, b"fixture").unwrap();
+    }
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let actions = |text, paths| {
+        let scope = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+        let (intent, scoped) = crate::scope::prepare(text, Some(&scope)).unwrap();
+        assert!(scoped, "{text}");
+        let Planned::Steps { actions, .. } = Planner::new(roots, &choices).with_scope(Some(scope)).plan(&intent, &history).unwrap() else {
+            panic!("{text}: expected preview");
+        };
+        actions
+    };
+    assert_eq!(
+        actions("could you save these as a PDF named Day.pdf?", vec![first.clone(), second.clone()]),
+        [Action::ImagesToPdf { paths: vec![first.clone(), second.clone()], output: first.with_file_name("Day.pdf") }]
+    );
+    assert_eq!(
+        actions("unpack what I picked into Desktop", vec![archive.clone()]),
+        [Action::Unzip { path: archive, destination: roots.desktop().join("Field Notes") }]
+    );
+    assert_eq!(
+        actions("prefix those files with \"old-\"", vec![first.clone(), second.clone()]),
+        [
+            Action::Rename { path: first, new_name: "old-zeta.png".into() },
+            Action::Rename { path: second, new_name: "old-alpha.png".into() }
+        ]
+    );
+}
+
+#[test]
 fn finder_selected_photos_become_one_zip_named_images() {
     // Issue #29: "create a zip using these photos" with photos selected in Finder.
     let fixture = MessyMac::new();

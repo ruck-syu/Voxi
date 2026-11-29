@@ -3,6 +3,8 @@
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
+pub(crate) const MARKER: &str = "__voxi_result_reference__";
+
 pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
     let ordinal = r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|last|\d+(?:st|nd|rd|th)";
     let names = r"files?|items?|ones?|1|things?|results|(?:file\s*)?names?";
@@ -14,10 +16,11 @@ pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
           (?:the\s+)?(?:file|item|number)\s+(?P<number>\d+)|
           (?:(?:only|just)\s+)?(?:all\s+(?:of\s+)?)?(?:(?:the|my)\s+)?(?:
             (?:these|those|listed|search|selected|chosen|highlighted)\s+(?:(?P<typed>{types})|{names})|
+            (?P<filtered>{types})\s+(?:from|in)\s+(?:(?:my|the)\s+)?selection|
             (?:(?P<picked_type>{types})|{names})\s+{picked}|
             (?:what|everything)\s+{picked}|
             (?P<single>(?:this|that)(?:\s+(?:(?P<single_type>{types})|{names}))?|it|file)|
-            selection|selected|chosen|highlighted|them|these|those|results|everything|lot|all
+            their\s+(?:file\s*)?names?|selection|selected|chosen|highlighted|them|these|those|results|everything|lot|all
           )|(?P<index>\d+)
         )\b"
     ))
@@ -25,7 +28,7 @@ pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) fn type_noun<'a>(reference: &Captures<'a>) -> Option<&'a str> {
-    ["typed", "picked_type", "single_type"].into_iter().find_map(|name| reference.name(name).map(|m| m.as_str()))
+    ["typed", "picked_type", "single_type", "filtered"].into_iter().find_map(|name| reference.name(name).map(|m| m.as_str()))
 }
 
 /// Sort only accepts references to the whole selection. Typed or positional

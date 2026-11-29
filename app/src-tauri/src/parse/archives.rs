@@ -1,7 +1,7 @@
 //! Zip and unzip (run with macOS `ditto`).
 
-use super::{Pattern, cap, pat, phrase::clean_name, src};
-use crate::model::Intent;
+use super::{Pattern, RefusalReason, cap, checked_pat, pat, phrase::clean_name, src};
+use crate::model::{ARCHIVE_EXTS, Intent, Source};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -17,7 +17,7 @@ static NO_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// Bare "Archive" without an article stays eligible for PDF merges into a folder.
 static ZIP_TARGET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^(?:(?:(?:an?|one|1|a\s+single|single)\s+)?zip(?:\s+(?:archive|file))?|(?:an?|one|1|a\s+single|single)\s+archive)(?:\s+(?:called|named)\s+.+)?$",
+        r"(?i)^(?:(?:(?:an?|one|1|a\s+single|single)\s+)?zip(?:\s+(?:archive|file))?|(?:an?|one|1|a\s+single|single)\s+archive)(?:\s+(?:called|named)\s+(.+))?$",
     )
     .unwrap()
 });
@@ -38,23 +38,38 @@ fn output(raw: &str) -> Option<String> {
 
 pub fn patterns() -> Vec<Pattern> {
     vec![
-        pat("unzip", r"^(?:unzip|decompress|expand|extract|unpack)\s+(.+?\.zip)(?:\s+(?:into|to|in)\s+(.+))?$", |c| {
-            Some(Intent::Unzip { src: src(c, 1)?, destination: cap(c, 2).and_then(|s| output(&s)) })
+        pat("unzip", r#"^(?:unzip|decompress|expand|extract|unpack)\s+("[^"]+"|'[^']+'|.+?\.zip)(?:\s+(?:into|to|in)\s+(.+))?$"#, |c| {
+            Some(Intent::Unzip { src: src(c, 1)?, destination: cap(c, 2).map(|s| clean_name(&s)) })
         }),
         pat(
             "make_zip",
             r#"^(?:(?:make|create|build|generate)\s+(?:an?\s+)?|create\s+1\s+)(?:single\s+)?(?:zip(?:\s+(?:archive|file))?|archive)\s+(?:from|of|out\s+of|with|using)\s+(.+?)(?:\s+(?:(?:into|as)\s+(.+)|(?:called|named)\s+((?:"[^"]+\.zip"|'[^']+\.zip'|\S+\.zip))))?$"#,
             |c| Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).or_else(|| cap(c, 3)).and_then(|s| output(&s)) }),
         ),
-        pat(
-            "turn_into_zip",
-            r"^(?:turn|convert|combine|pack|bundle)\s+(.+?)\s+(?:into|to)\s+(?:(?:an?|one|1|a\s+single|single)\s+)?(?:zip(?:\s+(?:archive|file))?|archive)(?:\s+(?:called|named)\s+(.+))?$",
-            |c| Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).and_then(|s| output(&s)) }),
-        ),
-        pat("zip", r"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:into|to|as)\s+(.+))?$", |c| {
-            Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).and_then(|s| output(&s)) })
+        pat("turn_into_zip", r"^(?:turn|convert|combine|pack|bundle|put)\s+(.+?)(?:\s+together)?\s+(?:into|to)\s+(.+)$", |c| {
+            let target = cap(c, 2)?;
+            let captures = ZIP_TARGET.captures(&target)?;
+            let output = captures.get(1).map(|name| clean_name(name.as_str()));
+            Some(Intent::Zip { src: src(c, 1)?, output })
+        }),
+        checked_pat("zip", r"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:into|to|as)\s+(.+))?$", |c| {
+            let target = cap(c, 2);
+            if target.as_deref().is_some_and(unsupported_format) {
+                return Some(Err(RefusalReason::UnsupportedAction));
+            }
+            Some(Ok(Intent::Zip { src: src(c, 1)?, output: target.and_then(|s| output(&s)) }))
         }),
     ]
+}
+
+fn unsupported_format(raw: &str) -> bool {
+    // A requested archive format is different from a filename stem, even
+    // though Voxi can give a ZIP that stem when it is quoted explicitly.
+    let word = raw.split_whitespace().find(|word| !["a", "an", "one", "1"].iter().any(|a| word.eq_ignore_ascii_case(a)));
+    word.is_some_and(|word| {
+        let ext = word.rsplit_once('.').map_or(word, |(_, ext)| ext.trim_end_matches(['"', '\'']));
+        !ext.eq_ignore_ascii_case("zip") && ARCHIVE_EXTS.iter().any(|format| ext.eq_ignore_ascii_case(format))
+    })
 }
 
 #[cfg(test)]

@@ -62,12 +62,18 @@ pub fn patterns() -> Vec<Pattern> {
         }),
         checked_pat("copy", r"^(?:copy|duplicate)\s+(.+)$", |c| {
             let text = cap(c, 1)?;
-            let (source, target) = split_arguments(&text, &["to", "into"])?;
+            let (source, target) = split_arguments(&text, &["to", "into", "onto"])?;
             transfer(source, target, true)
         }),
-        checked_pat("move", r"^(?:move|put|send|drop|transfer|shift|relocate|stash|store|file)\s+(.+)$", |c| {
-            let text = cap(c, 1)?;
-            let (source, target) = split_arguments(&text, &["to", "into"])?;
+        checked_pat("move", r"^(move|put|send|drop|transfer|shift|relocate|stash|store|file)\s+(.+)$", |c| {
+            let text = cap(c, 2)?;
+            let (source, target) = split_arguments(&text, &["over to", "to", "into", "onto"]).or_else(|| {
+                let (source, target) = split_arguments(&text, &["in", "under"])?;
+                (matches!(&c[1].to_ascii_lowercase()[..], "drop" | "stash" | "store")
+                    || c[1].eq_ignore_ascii_case("file")
+                        && (super::selection::explicit(source) || super::phrase::clean_name(source) == super::selection::MARKER))
+                    .then_some((source, target))
+            })?;
             transfer(source, target, false)
         }),
     ]

@@ -264,6 +264,10 @@ pub(crate) fn allows_scoped_reference(normalized: &str) -> bool {
     refusal::reason(normalized).is_none()
 }
 
+pub(crate) fn canonical_in_scope(text: &str) -> String {
+    rewrite::canonical(text, false)
+}
+
 /// True when unquoted text still names subfolders or recursion.
 fn mentions_subfolders(normalized: &str) -> bool {
     phrase::unquoted_text(normalized).is_none_or(|u| SUBFOLDER_WORD.is_match(&u))

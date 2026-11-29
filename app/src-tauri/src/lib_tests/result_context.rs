@@ -52,7 +52,16 @@ impl Fixture {
             self.request.get(),
             None,
             &search::Control::default(),
-            ModelRouting { enabled: true, mode, interpret: &|text, _, now| plan_model::Prepared::new(text)?.finish(wire(text), text, now) },
+            ModelRouting {
+                enabled: true,
+                mode,
+                interpret: &|text, _, now| {
+                    plan_model::Prepared::new(text)
+                        .map_err(plan_model::InterpretError::Problem)?
+                        .finish(wire(text), text, now)
+                        .map_err(plan_model::InterpretError::Declined)
+                },
+            },
         )
     }
     fn paths(&self) -> Vec<PathBuf> {
@@ -266,7 +275,7 @@ fn missing_item_fallback_reports_cancellation_during_inference() {
             mode: Fallback,
             interpret: &|_, control, _| {
                 control.cancel();
-                Err("model error".into())
+                Err(plan_model::InterpretError::Problem("model error".into()))
             },
         },
     );
@@ -918,14 +927,28 @@ fn folder_move_zip_chain_confirms_and_undoes_in_dependency_order() {
 }
 
 #[test]
-fn multi_file_zip_chain_refuses_with_an_actionable_message() {
+fn multi_file_zip_chain_archives_together_then_moves_and_undoes() {
     let f = Fixture::new();
-    f.write("Downloads/a.pdf");
-    f.write("Downloads/b.pdf");
+    let a = f.write("Downloads/a.pdf");
+    let b = f.write("Downloads/b.pdf");
     let outcome = f.command("zip all pdfs in Downloads as pdfs.zip and move it to Documents");
-    let Outcome::Problem { message, .. } = outcome else { panic!("{outcome:?}") };
-    assert!(message.contains("put them in one folder"), "{message}");
-    assert!(f.state.pending.lock().unwrap().is_none());
+    let Outcome::Plan { id, .. } = outcome else { panic!("{outcome:?}") };
+    let actions = f.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::ZipMany { paths, output }, Action::Move { from, .. }]
+            if paths.len() == 2 && output == from && output.ends_with("Downloads/pdfs.zip")),
+        "{actions:?}"
+    );
+    let result = confirm_input(&f.state, id).unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert!(f.home.join("Documents/pdfs.zip").exists());
+    assert!(!f.home.join("Downloads/pdfs.zip").exists());
+    assert!(a.exists() && b.exists());
+    let Outcome::Plan { id, is_undo: true, .. } = f.command("undo last") else { panic!() };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(!f.home.join("Documents/pdfs.zip").exists());
+    assert!(!f.home.join("Downloads/pdfs.zip").exists());
+    assert!(a.exists() && b.exists());
 }
 
 #[test]
@@ -2585,4 +2608,78 @@ fn the_first_successful_command_stops_the_example_placeholder() {
     // Saved, so it survives a restart.
     let (saved, _) = Settings::load_with_warning(&f.state.settings_path);
     assert!(saved.ran_first_command);
+}
+
+const RELOCATE: &str = "Could PDFs from Downloads be relocated to Documents?";
+
+fn routed(f: &Fixture, text: &str, interpret: &InterpretPlan<'_>) -> Outcome {
+    f.request.set(f.request.get() + 1);
+    let routing = ModelRouting { enabled: true, mode: Fallback, interpret };
+    plan_input_routed(&f.state, text.into(), HashMap::new(), f.request.get(), None, &search::Control::default(), routing)
+}
+
+#[test]
+fn unrecognized_chained_phrasing_reaches_the_model() {
+    let f = Fixture::new();
+    let pdf = f.write("Downloads/a.pdf");
+    let command = "I need a new \"Invoices\" folder in Downloads and move PDFs into it";
+    let calls = Cell::new(0);
+    let outcome = f.command_with_model(command, Fallback, |_| {
+        calls.set(calls.get() + 1);
+        r#"["plan",[["mkdir","~0~","Downloads"],["move","pdfs","Downloads",["ref",0]]],null]"#
+    });
+    assert_eq!(calls.get(), 1);
+    assert!(matches!(outcome, Outcome::Plan { model_interpreted: true, .. }), "{outcome:?}");
+    assert!(pdf.exists());
+    assert!(!f.home.join("Downloads/Invoices").exists());
+    let outcome =
+        f.command_with_model("I need a new \"Invoices\" folder in Downloads and upload PDFs to Drive", Fallback, unexpected_inference);
+    // A hard refusal in any clause never asks the model.
+    assert!(matches!(outcome, Outcome::NotUnderstood { .. }), "{outcome:?}");
+}
+
+#[test]
+fn model_decode_failures_on_a_grammar_miss_are_not_understood() {
+    let f = Fixture::new();
+    f.write("Downloads/a.pdf");
+    for wire in [
+        "not json",
+        r#"["plan",[["move","pdfs","Downloads","Elsewhere"]],null]"#,
+        r#"["plan",[["zip","pdfs"]],null]"#,
+        r#"["plan",[["move","pdfs","Downloads","Documents"]],["repeat",2,"hours","09:00"]]"#,
+    ] {
+        let outcome = f.command_with_model(RELOCATE, Fallback, |_| wire);
+        assert!(matches!(&outcome, Outcome::NotUnderstood { text } if text == RELOCATE), "{wire}: {outcome:?}");
+        assert!(f.state.pending.lock().unwrap().is_none());
+    }
+    let outcome = routed(&f, RELOCATE, &|_, _, _| Err(plan_model::InterpretError::Declined("max_new_tokens reached without eos".into())));
+    assert!(matches!(outcome, Outcome::NotUnderstood { .. }), "{outcome:?}");
+}
+
+#[test]
+fn fatal_model_errors_on_a_grammar_miss_stay_problems() {
+    let f = Fixture::new();
+    f.write("Downloads/a.pdf");
+    let corrupt = f.home.join("corrupt-model");
+    for file in voxi_tiny_native::PLAN_FILES {
+        f.write(&format!("corrupt-model/{file}"));
+    }
+    let outcome = routed(&f, RELOCATE, &|text, control, now| plan_model::interpret_at(text, &corrupt, || control.is_cancelled(), now));
+    assert!(matches!(outcome, Outcome::Problem { .. }), "{outcome:?}");
+    for message in ["Search cancelled.", "Close the quotation marks first.", "That command is too long."] {
+        let outcome = routed(&f, RELOCATE, &|_, _, _| Err(plan_model::InterpretError::Problem(message.into())));
+        assert!(matches!(&outcome, Outcome::Problem { message: shown } if shown == message), "{outcome:?}");
+    }
+    let outcome = routed(&f, RELOCATE, &|_, control, _| {
+        control.cancel();
+        Err(plan_model::InterpretError::Declined("The model returned an invalid plan.".into()))
+    });
+    assert!(matches!(outcome, Outcome::Problem { message } if message == "Search cancelled."));
+    let outcome = f.command_with_model(
+        &format!("{RELOCATE} every week"),
+        Fallback,
+        |_| r#"["plan",[["move","pdfs","Downloads","Documents"]],["repeat",1,"days",null]]"#,
+    );
+    assert!(matches!(outcome, Outcome::Problem { message } if message == "The model's schedule didn't match your command."));
+    assert!(f.state.pending.lock().unwrap().is_none());
 }

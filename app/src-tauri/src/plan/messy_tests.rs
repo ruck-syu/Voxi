@@ -378,6 +378,53 @@ fn finder_transfers_resolve_existing_folders_and_create_only_the_leaf() {
 }
 
 #[test]
+fn finder_selected_photos_become_one_zip_named_images() {
+    // Issue #29: "create a zip using these photos" with photos selected in Finder.
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let trip = roots.downloads().join("Trip");
+    fs::create_dir(&trip).unwrap();
+    let selected = [trip.join("beach.jpg"), trip.join("sunset.png"), trip.join("ticket.pdf")];
+    for path in &selected {
+        fs::write(path, b"demo").unwrap();
+    }
+    let (paths, _) = crate::finder_selection::accept(roots, selected.to_vec()).unwrap();
+    let snapshot = crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap();
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let photos = selected[..2].to_vec();
+    for (command, name) in [
+        ("create a zip using these photos", "images.zip"),
+        ("create a zip from these images", "images.zip"),
+        ("zip these photos", "images.zip"),
+        ("turn these photos into a zip", "images.zip"),
+        ("combine these photos into a zip", "images.zip"),
+        ("make a zip archive using these photos called vacation.zip", "vacation.zip"),
+    ] {
+        let (intent, uses_selection) = crate::scope::prepare(command, Some(&snapshot)).unwrap();
+        assert!(uses_selection, "{command}");
+        let planned = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history);
+        let Ok(Planned::Steps { actions, .. }) = planned else { panic!("{command}: {:?}", planned.err()) };
+        assert_eq!(actions, [Action::ZipMany { paths: photos.clone(), output: trip.join(name) }], "{command}");
+    }
+}
+
+#[test]
+fn zip_with_named_filter_archives_only_matching_files() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let downloads = roots.downloads();
+    let inv1 = downloads.join("invoice-1.pdf");
+    let inv2 = downloads.join("invoice-2.pdf");
+    let notes = downloads.join("notes.pdf");
+    for path in [&inv1, &inv2, &notes] {
+        fs::write(path, b"demo").unwrap();
+    }
+    let actions = action_plan(&fixture, "create a zip using PDFs in Downloads named invoice", ENTRY_LIMIT);
+    assert_eq!(actions, [Action::ZipMany { paths: vec![inv1, inv2], output: downloads.join("invoice.zip") }]);
+}
+
+#[test]
 fn finder_selected_images_become_one_pdf_named_images() {
     // Issue #29: "create pdf using these images" with images selected in Finder.
     let fixture = MessyMac::new();

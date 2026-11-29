@@ -446,6 +446,11 @@ pub enum Action {
         path: PathBuf,
         output: PathBuf,
     },
+    /// Several files or folders into one archive, each at the archive root.
+    ZipMany {
+        paths: Vec<PathBuf>,
+        output: PathBuf,
+    },
     Unzip {
         path: PathBuf,
         destination: PathBuf,
@@ -485,7 +490,7 @@ impl Action {
             | Self::ResizeImage { path, backup: output, .. } => vec![path.clone(), output.clone()],
             Self::SplitPdf { path, output_dir } => vec![path.clone(), output_dir.clone()],
             Self::Unzip { path, destination } => vec![path.clone(), destination.clone()],
-            Self::ImagesToPdf { paths, output } | Self::MergePdf { paths, output } => {
+            Self::ImagesToPdf { paths, output } | Self::MergePdf { paths, output } | Self::ZipMany { paths, output } => {
                 paths.iter().cloned().chain(std::iter::once(output.clone())).collect()
             }
             Self::RestoreFromTrash { from, to } | Self::Restore { from, to } => vec![from.clone(), to.clone()],

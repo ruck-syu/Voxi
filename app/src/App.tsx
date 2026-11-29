@@ -9,6 +9,7 @@ import { AccessView } from "./access";
 import { SettingsView } from "./settings";
 import { maxCommand, maxNote, reportFields, sanitizeWrongReport, type ReportedActions, type ReportOutcome, type WrongReportFieldErrors } from "./wrong-report";
 import { MAX_COMMAND_BYTES, TOO_LONG, row, utf8Bytes } from "./ui";
+import { hasSuggestionMatch, suggestCommands } from "./suggestions";
 
 type View = "command" | "settings" | "welcome";
 
@@ -39,10 +40,16 @@ const TEACH_WINDOW_MS = 3 * 60_000;
 /** Example commands, one per kind of feature. A Rust test checks each parses. */
 const EXAMPLES: readonly string[] = examples;
 
-/** A few examples to click, picked once when shown. */
-function ExampleList({ onFill }: { onFill: (text: string) => void }) {
-  const [picked] = useState(() => someExamples(4));
-  return (
+/** Commands to click after a miss, recomputed from current props so late
+ *  openingContext scope updates apply immediately while the random fallback stays stable. */
+function Suggestions({ missedText, fromFinder, hasScope, onFill }: { missedText: string; fromFinder: boolean; hasScope: boolean; onFill: (text: string) => void }) {
+  const [fallback] = useState(() => someExamples(4));
+  const picked = suggestCommands(missedText, { fromFinder, hasScope, fallback });
+  const matched = hasSuggestionMatch(missedText);
+  return (<>
+    <p className="quiet">
+      {fromFinder ? "Try a command for your Finder selection:" : hasScope ? "Try a command for these results:" : matched ? "Try saying:" : "Use a filename, folder, or a specific group of files. For example:"}
+    </p>
     <ul className="examples">
       {picked.map((ex, i) => (
         <li key={ex} style={row(i)}>
@@ -52,6 +59,26 @@ function ExampleList({ onFill }: { onFill: (text: string) => void }) {
         </li>
       ))}
     </ul>
+  </>);
+}
+
+/** A quiet pointer to the optional local model, shown only while it isn't
+ *  installed: a miss is when more phrasings would help. */
+function LocalModelHint({ onSettings }: { onSettings: () => void }) {
+  const [sizeMb, setSizeMb] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    void api.localModelStatus().then((status) => {
+      if (live && status.source === "none") setSizeMb(Math.round((status.sizeBytes || 19_000_000) / 1_000_000));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  if (sizeMb === null) return null;
+  return (
+    <p className="quiet model-hint" role="note">
+      Local model isn’t downloaded (~{sizeMb} MB).{" "}
+      <button type="button" className="link" onClick={onSettings}>Open Settings</button> to understand more phrasings privately.
+    </p>
   );
 }
 
@@ -778,6 +805,8 @@ function CommandView({
           onStop={stop}
           onPick={pick}
           onFill={fill}
+          fromFinder={fromFinder}
+          hasScope={!!resultScope}
           onUndo={undo}
           skipped={phase.k === "outcome" && phase.outcome.status === "plan" ? skippedFor(phase.outcome.id) : []}
           onToggleSkip={toggleSkip}
@@ -785,6 +814,9 @@ function CommandView({
         {!busy && offer && <OfferRow key={offer.k === "folder" ? offer.path : offer.phrase} offer={offer} onSaved={(settings, text) => { onSettingsChanged(settings); setOffer((current) => (current === offer ? { ...offer, saved: text } : current)); }} onDone={() => { setOffer(null); focusInput(); }} />}
         {phase.k === "outcome" && phase.outcome.status === "not_understood" && (
           <CommandRequestRow key={requestId.current} original={lastCommand.current} onCancel={focusInput} beginOperation={beginOperation} />
+        )}
+        {phase.k === "outcome" && phase.outcome.status === "not_understood" && !resultScope && (
+          <LocalModelHint key={`model-hint-${requestId.current}`} onSettings={onSettings} />
         )}
       </div>
       {reportable(phase) && (
@@ -1289,6 +1321,8 @@ function Body(props: {
   onStop: () => void;
   onPick: (index: number) => void;
   onFill: (s: string) => void;
+  fromFinder: boolean;
+  hasScope: boolean;
   onUndo: () => void;
   skipped: number[];
   onToggleSkip: (id: number, step: number) => void;
@@ -1351,8 +1385,7 @@ function Body(props: {
       return (
         <section className="body">
           <p className="title nudge">Didn't understand: “{o.text}”</p>
-          <p className="quiet">Use a filename, folder, or a specific group of files. For example:</p>
-          <ExampleList onFill={props.onFill} />
+          <Suggestions missedText={o.text} fromFinder={props.fromFinder} hasScope={props.hasScope} onFill={props.onFill} />
         </section>
       );
     case "problem":

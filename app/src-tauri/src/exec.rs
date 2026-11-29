@@ -729,6 +729,455 @@ fn copy_path(from: &Path, to: &Path) -> Publication {
     })
 }
 
+const MAX_ZIP_DIR_DEPTH: usize = 128;
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_ZIP_COPY_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Gathers the items side by side in a private staging folder (hard links
+/// where possible), then archives that folder so each sits at the zip root.
+fn zip_many(paths: &[PathBuf], output: &Path, is_cancelled: &dyn Fn() -> bool) -> Publication {
+    let out_parent = match output.parent().ok_or("Missing parent") {
+        Ok(parent) => fsx::canonical(parent),
+        Err(error) => return Err(error.to_string().into()),
+    };
+    let mut checked = Vec::with_capacity(paths.len());
+    for p in paths {
+        let meta = fs::symlink_metadata(p).map_err(io_err("read", p))?;
+        if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) {
+            return Err(format!("Stopped: {} isn't a regular file or folder, so it wasn't zipped.", file_name(p)).into());
+        }
+        if meta.is_dir() && out_parent.starts_with(fsx::canonical(p)) {
+            return Err(format!("Stopped: {} can't be saved inside {} while zipping it.", file_name(output), file_name(p)).into());
+        }
+        checked.push((p, meta));
+    }
+    let stage = fsx::Staging::new(output)?;
+    let prepared = (|| -> Result<(), String> {
+        let contents = stage.dir.join("contents");
+        fs::create_dir(&contents).map_err(io_err("create", &contents))?;
+        let mut used = std::collections::HashSet::new();
+        let limit = std::time::Duration::from_secs(120);
+        for (p, meta) in checked {
+            check_cancel(is_cancelled)?;
+            let dest = fsx::unique_path(&contents, &file_name(p), &mut used);
+            if meta.is_file() {
+                stage_regular_file(p, &meta, &dest, is_cancelled)?;
+            } else {
+                stage_directory(p, &meta, &dest, is_cancelled)?;
+            }
+        }
+        let args: [&std::ffi::OsStr; 5] =
+            ["-c".as_ref(), "-k".as_ref(), "--sequesterRsrc".as_ref(), contents.as_os_str(), stage.path.as_os_str()];
+        bounded_tool("/usr/bin/ditto", &args, limit, || check_cancel(is_cancelled))?;
+        check_cancel(is_cancelled)
+    })();
+    stage.finish(prepared.map_err(PublishError::Clean).and_then(|()| stage.publish(output)))
+}
+
+fn open_stage_err(path: &Path, err: io::Error) -> String {
+    if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+        format!("Stopped: {} changed before zipping.", file_name(path))
+    } else {
+        io_err("read", path)(err)
+    }
+}
+
+fn c_path(path: &Path, action: &str) -> Result<std::ffi::CString, String> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| format!("Couldn't {action} {}: invalid path.", file_name(path)))
+}
+
+fn open_nofollow_file(src: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(src)
+        .map_err(|e| open_stage_err(src, e))
+}
+
+fn open_nofollow_dir(src: &Path) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(src)
+        .map_err(|e| open_stage_err(src, e))
+}
+
+fn openat_nofollow(dir: &fs::File, name: &std::ffi::CStr, extra_flags: libc::c_int, display: &Path) -> Result<fs::File, String> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | extra_flags;
+    // SAFETY: `dir` is an open directory fd and `name` is NUL-terminated.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        Err(open_stage_err(display, io::Error::last_os_error()))
+    } else {
+        // SAFETY: `fd` was just opened by `openat` and ownership transfers to `File`.
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+}
+
+fn stat_identity(st: &libc::stat) -> (u64, u64) {
+    #[allow(clippy::unnecessary_cast)]
+    (st.st_dev as u64, st.st_ino as u64)
+}
+
+fn clear_errno() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: `__error` returns the thread-local errno pointer on macOS.
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: `__errno_location` returns the thread-local errno pointer on Linux.
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+struct DirStream(*mut libc::DIR);
+
+impl Drop for DirStream {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an open directory stream owned by this guard.
+            unsafe {
+                libc::closedir(self.0);
+            }
+        }
+    }
+}
+
+fn read_dir_names(dir: &fs::File, display: &Path) -> Result<Vec<std::ffi::CString>, String> {
+    use std::os::unix::io::AsRawFd;
+    // Duplicate so `closedir` does not close `dir`'s file descriptor.
+    // SAFETY: `dir` is a valid open file descriptor.
+    let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(io_err("read", display)(io::Error::last_os_error()));
+    }
+    // SAFETY: `dup_fd` is owned here; on failure we close it explicitly.
+    let raw = unsafe { libc::fdopendir(dup_fd) };
+    if raw.is_null() {
+        let err = io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed, so `dup_fd` is still unowned and open.
+        unsafe {
+            libc::close(dup_fd);
+        }
+        return Err(io_err("read", display)(err));
+    }
+    let stream = DirStream(raw);
+    let mut names = Vec::new();
+    loop {
+        clear_errno();
+        // SAFETY: `stream.0` is valid and `readdir` on this dedicated stream is unshared.
+        let entry = unsafe { libc::readdir(stream.0) };
+        if entry.is_null() {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error().unwrap_or(0) != 0 {
+                return Err(io_err("read", display)(err));
+            }
+            break;
+        }
+        // SAFETY: `readdir` guarantees a NUL-terminated `d_name` while `entry` is valid.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        names.push(name.to_owned());
+    }
+    drop(stream);
+    Ok(names)
+}
+
+fn copy_times_and_mode(meta: &fs::Metadata, dest_file: &fs::File, display: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut times = fs::FileTimes::new();
+    if let Ok(accessed) = meta.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    if let Ok(modified) = meta.modified() {
+        times = times.set_modified(modified);
+    }
+    dest_file.set_times(times).map_err(io_err("copy", display))?;
+    dest_file.set_permissions(fs::Permissions::from_mode(meta.permissions().mode() & 0o777)).map_err(io_err("copy", display))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_xattrs_fd(src: &fs::File, dest: &fs::File, display: &Path, is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+    let mut list_buf = None;
+    for _ in 0..4 {
+        check_cancel(is_cancelled)?;
+        // SAFETY: querying list size on an open fd with null buffer and zero size.
+        let list_len = unsafe { libc::flistxattr(src.as_raw_fd(), std::ptr::null_mut(), 0, 0) };
+        if list_len < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENOTSUP) {
+                return Ok(());
+            }
+            return Err(io_err("read", display)(err));
+        }
+        if list_len == 0 {
+            return Ok(());
+        }
+        let mut buf = vec![0u8; list_len as usize];
+        // SAFETY: `buf` has length `list_len` and receives NUL-delimited UTF-8 attribute names.
+        let got = unsafe { libc::flistxattr(src.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if got < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ERANGE) {
+                continue;
+            }
+            if err.raw_os_error() == Some(libc::ENOTSUP) {
+                return Ok(());
+            }
+            return Err(io_err("read", display)(err));
+        }
+        buf.truncate(got as usize);
+        list_buf = Some(buf);
+        break;
+    }
+    let Some(list_buf) = list_buf else {
+        return Err(format!("Stopped: {} changed while reading extended attributes.", file_name(display)));
+    };
+    for name_bytes in list_buf.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        check_cancel(is_cancelled)?;
+        let name_c = std::ffi::CString::new(name_bytes).map_err(|_| io_err("read", display)(io::ErrorKind::InvalidData.into()))?;
+        if name_bytes == b"com.apple.ResourceFork" {
+            // SAFETY: querying ResourceFork size on an open fd.
+            let val_len = unsafe { libc::fgetxattr(src.as_raw_fd(), name_c.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+            if val_len < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ENOATTR) {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+                }
+                return Err(io_err("read", display)(err));
+            }
+            let total = val_len as usize;
+            if total == 0 {
+                // SAFETY: writing a zero-length ResourceFork xattr on an open fd.
+                if unsafe { libc::fsetxattr(dest.as_raw_fd(), name_c.as_ptr(), std::ptr::null(), 0, 0, 0) } < 0 {
+                    return Err(io_err("copy", display)(io::Error::last_os_error()));
+                }
+                continue;
+            }
+            let mut chunk_buf = [0u8; 65_536];
+            let mut offset = 0usize;
+            while offset < total {
+                check_cancel(is_cancelled)?;
+                let pos = u32::try_from(offset)
+                    .map_err(|_| format!("Stopped: {} has a resource fork that is too large to zip.", file_name(display)))?;
+                let chunk = (total - offset).min(chunk_buf.len());
+                // SAFETY: `chunk_buf` has `chunk` writable bytes.
+                let got = unsafe { libc::fgetxattr(src.as_raw_fd(), name_c.as_ptr(), chunk_buf.as_mut_ptr().cast(), chunk, pos, 0) };
+                if got < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::ENOATTR) {
+                        return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+                    }
+                    return Err(io_err("read", display)(err));
+                }
+                if got == 0 {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+                }
+                // SAFETY: `chunk_buf` holds `got` valid bytes read above.
+                if unsafe { libc::fsetxattr(dest.as_raw_fd(), name_c.as_ptr(), chunk_buf.as_ptr().cast(), got as usize, pos, 0) } < 0 {
+                    return Err(io_err("copy", display)(io::Error::last_os_error()));
+                }
+                offset += got as usize;
+            }
+            continue;
+        }
+        let mut copied = false;
+        for _ in 0..4 {
+            check_cancel(is_cancelled)?;
+            // SAFETY: querying attribute size on an open fd.
+            let val_len = unsafe { libc::fgetxattr(src.as_raw_fd(), name_c.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+            if val_len < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ENOATTR) {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+                }
+                return Err(io_err("read", display)(err));
+            }
+            let mut val_buf = vec![0u8; val_len as usize];
+            let ptr = if val_buf.is_empty() { std::ptr::null_mut() } else { val_buf.as_mut_ptr().cast() };
+            // SAFETY: `ptr` points to `val_buf.len()` writable bytes (or null when empty).
+            let got = unsafe { libc::fgetxattr(src.as_raw_fd(), name_c.as_ptr(), ptr, val_buf.len(), 0, 0) };
+            if got < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ERANGE) {
+                    continue;
+                }
+                if err.raw_os_error() == Some(libc::ENOATTR) {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+                }
+                return Err(io_err("read", display)(err));
+            }
+            let out_ptr = if got == 0 { std::ptr::null() } else { val_buf.as_ptr().cast() };
+            // SAFETY: `out_ptr` points to `got` initialized bytes (or null when empty).
+            if unsafe { libc::fsetxattr(dest.as_raw_fd(), name_c.as_ptr(), out_ptr, got as usize, 0, 0) } < 0 {
+                return Err(io_err("copy", display)(io::Error::last_os_error()));
+            }
+            copied = true;
+            break;
+        }
+        if !copied {
+            return Err(format!("Stopped: {} changed while reading extended attributes.", file_name(display)));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_xattrs_fd(_src: &fs::File, _dest: &fs::File, _display: &Path, _is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    Ok(())
+}
+
+fn try_link_open_file(
+    dir_entry: Option<(libc::c_int, &std::ffi::CStr)>,
+    display: &Path,
+    fd_meta: &fs::Metadata,
+    dest: &Path,
+) -> Result<bool, String> {
+    #[cfg(test)]
+    if FORCE_ZIP_COPY_FALLBACK.with(|force| force.get()) {
+        return Ok(false);
+    }
+    let c_dest = c_path(dest, "copy")?;
+    let link_res = match dir_entry {
+        Some((dir_fd, name_c)) => {
+            // SAFETY: `dir_fd` is an open directory fd, `name_c` and `c_dest` are NUL-terminated; `flags = 0` never follows symlinks.
+            unsafe { libc::linkat(dir_fd, name_c.as_ptr(), libc::AT_FDCWD, c_dest.as_ptr(), 0) }
+        }
+        None => {
+            let c_src = c_path(display, "read")?;
+            // SAFETY: both C paths are NUL-terminated; `flags = 0` never follows symlinks.
+            unsafe { libc::linkat(libc::AT_FDCWD, c_src.as_ptr(), libc::AT_FDCWD, c_dest.as_ptr(), 0) }
+        }
+    };
+    if link_res == 0 {
+        let linked = fs::symlink_metadata(dest).map_err(io_err("copy", display))?;
+        if !linked.is_file() || linked.dev() != fd_meta.dev() || linked.ino() != fd_meta.ino() {
+            let _ = fs::remove_file(dest);
+            return Err(format!("Stopped: {} changed before zipping.", file_name(display)));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn stage_open_regular_file(
+    dir_entry: Option<(libc::c_int, &std::ffi::CStr)>,
+    display: &Path,
+    mut input: fs::File,
+    fd_meta: &fs::Metadata,
+    dest: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    if try_link_open_file(dir_entry, display, fd_meta, dest)? {
+        return Ok(());
+    }
+    let mut out = fs::OpenOptions::new().read(true).write(true).create_new(true).open(dest).map_err(io_err("copy", display))?;
+    let mut buf = [0u8; 65_536];
+    loop {
+        check_cancel(is_cancelled)?;
+        match input.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.write_all(&buf[..n]).map_err(io_err("copy", display))?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(io_err("read", display)(e)),
+        }
+    }
+    copy_xattrs_fd(&input, &out, display, is_cancelled)?;
+    copy_times_and_mode(fd_meta, &out, display)?;
+    Ok(())
+}
+
+fn stage_regular_file(src: &Path, expected: &fs::Metadata, dest: &Path, is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    check_cancel(is_cancelled)?;
+    let input = open_nofollow_file(src)?;
+    let fd_meta = input.metadata().map_err(io_err("read", src))?;
+    if !fd_meta.is_file() || fd_meta.dev() != expected.dev() || fd_meta.ino() != expected.ino() {
+        return Err(format!("Stopped: {} changed before zipping.", file_name(src)));
+    }
+    stage_open_regular_file(None, src, input, &fd_meta, dest, is_cancelled)
+}
+
+fn stage_open_directory(
+    src_dir: &fs::File,
+    src_meta: &fs::Metadata,
+    display: &Path,
+    dest: &Path,
+    depth: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    if depth > MAX_ZIP_DIR_DEPTH {
+        return Err("Stopped: folder nesting is too deep to zip.".into());
+    }
+    check_cancel(is_cancelled)?;
+    let dest_dir = open_nofollow_dir(dest)?;
+    for name in read_dir_names(src_dir, display)? {
+        check_cancel(is_cancelled)?;
+        let os_name = std::ffi::OsStr::from_bytes(name.as_bytes());
+        let child_display = display.join(os_name);
+        let child_dest = dest.join(os_name);
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `src_dir` is an open directory fd and `name` is NUL-terminated.
+        if unsafe { libc::fstatat(src_dir.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            return Err(io_err("read", &child_display)(io::Error::last_os_error()));
+        }
+        // SAFETY: `fstatat` succeeded and initialized `st`.
+        let st = unsafe { st.assume_init() };
+        let (st_dev, st_ino) = stat_identity(&st);
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFREG => {
+                let file = openat_nofollow(src_dir, &name, 0, &child_display)?;
+                let fd_meta = file.metadata().map_err(io_err("read", &child_display))?;
+                if !fd_meta.is_file() || fd_meta.dev() != st_dev || fd_meta.ino() != st_ino {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(&child_display)));
+                }
+                stage_open_regular_file(Some((src_dir.as_raw_fd(), &name)), &child_display, file, &fd_meta, &child_dest, is_cancelled)?;
+            }
+            libc::S_IFDIR => {
+                let child_dir = openat_nofollow(src_dir, &name, libc::O_DIRECTORY, &child_display)?;
+                let child_meta = child_dir.metadata().map_err(io_err("read", &child_display))?;
+                if !child_meta.is_dir() || child_meta.dev() != st_dev || child_meta.ino() != st_ino {
+                    return Err(format!("Stopped: {} changed before zipping.", file_name(&child_display)));
+                }
+                fs::create_dir(&child_dest).map_err(io_err("create", &child_dest))?;
+                stage_open_directory(&child_dir, &child_meta, &child_display, &child_dest, depth + 1, is_cancelled)?;
+            }
+            _ => {
+                return Err(format!("Stopped: {} isn't a regular file or folder, so it wasn't zipped.", file_name(&child_display)));
+            }
+        }
+    }
+    copy_xattrs_fd(src_dir, &dest_dir, display, is_cancelled)?;
+    copy_times_and_mode(src_meta, &dest_dir, display)?;
+    Ok(())
+}
+
+fn stage_directory(src: &Path, expected: &fs::Metadata, dest: &Path, is_cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    check_cancel(is_cancelled)?;
+    let root_dir = open_nofollow_dir(src)?;
+    let fd_meta = root_dir.metadata().map_err(io_err("read", src))?;
+    if !fd_meta.is_dir() || fd_meta.dev() != expected.dev() || fd_meta.ino() != expected.ino() {
+        return Err(format!("Stopped: {} changed before zipping.", file_name(src)));
+    }
+    fs::create_dir(dest).map_err(io_err("create", dest))?;
+    stage_open_directory(&root_dir, &fd_meta, src, dest, 0, is_cancelled)
+}
+
 /// Undoing something Voxi created puts it in the Trash.
 fn trash_inverse(p: &Path) -> Action {
     Action::Trash { path: p.to_path_buf() }
@@ -984,6 +1433,15 @@ pub(crate) fn step(a: &Action, roots: &Roots, is_cancelled: &dyn Fn() -> bool) -
                     )
                 }),
             )
+        }
+        Action::ZipMany { paths, output } => {
+            guard(roots, &[output])?;
+            guard(roots, &paths.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
+            fresh(output)?;
+            if paths.is_empty() {
+                return Err("No files to zip.".to_string().into());
+            }
+            created(a, output, zip_many(paths, output, is_cancelled))
         }
         Action::Unzip { path, destination } => {
             guard(roots, &[path, destination])?;
@@ -1567,6 +2025,173 @@ mod tests {
         assert!(attr.status.success());
         assert_eq!(String::from_utf8_lossy(&attr.stdout).trim(), "metadata");
         assert!(!fs::read_dir(h.join("Documents")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".voxi-stage")));
+    }
+
+    #[test]
+    fn zip_many_round_trips_keeps_duplicate_names_and_undoes() {
+        let (_d, roots) = setup();
+        let h = &roots.home;
+        let (a, b, album) = (h.join("Pictures/A/photo.jpg"), h.join("Desktop/B/photo.jpg"), h.join("Pictures/Album"));
+        for (path, bytes) in [(&a, b"first".as_slice()), (&b, b"second"), (&album.join("inside.txt"), b"nested")] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let output = h.join("Documents/photos.zip");
+        let zip = Action::ZipMany { paths: vec![a.clone(), b.clone(), album.clone()], output: output.clone() };
+        let out = run(std::slice::from_ref(&zip), &roots);
+        assert!(out.terminal.error().is_none(), "{:?}", out.terminal.error());
+        assert_eq!(out.done, [zip]);
+        let listing = Command::new("/usr/bin/unzip").args(["-Z1"]).arg(&output).output().unwrap();
+        let mut names: Vec<_> =
+            String::from_utf8_lossy(&listing.stdout).lines().filter(|n| !n.starts_with("__MACOSX/")).map(str::to_string).collect();
+        names.sort();
+        assert_eq!(names, ["Album/", "Album/inside.txt", "photo 2.jpg", "photo.jpg"]);
+        let destination = h.join("Documents/out");
+        let unzipped = run(&[Action::Unzip { path: output.clone(), destination: destination.clone() }], &roots);
+        assert!(unzipped.terminal.error().is_none(), "{:?}", unzipped.terminal.error());
+        assert_eq!(fs::read(destination.join("photo.jpg")).unwrap(), b"first");
+        assert_eq!(fs::read(destination.join("photo 2.jpg")).unwrap(), b"second");
+        assert_eq!(fs::read(destination.join("Album/inside.txt")).unwrap(), b"nested");
+        assert!(!fs::read_dir(h.join("Documents")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".voxi-stage")));
+        // Undo trashes only the archive; the originals were never touched.
+        assert_eq!(out.inverse.len(), 1);
+        let undo = run(&[out.inverse[0].action.clone()], &roots);
+        assert!(undo.terminal.error().is_none(), "{:?}", undo.terminal.error());
+        assert!(!output.exists());
+        assert_eq!(fs::read(&a).unwrap(), b"first");
+        assert_eq!(fs::read(&b).unwrap(), b"second");
+        assert_eq!(fs::read(album.join("inside.txt")).unwrap(), b"nested");
+        // A link is refused rather than archived through.
+        let link = h.join("Pictures/link.jpg");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let refused = run(&[Action::ZipMany { paths: vec![a.clone(), link], output: output.clone() }], &roots);
+        assert!(refused.terminal.error().is_some_and(|e| e.contains("isn't a regular file")), "{:?}", refused.terminal.error());
+        assert!(!output.exists());
+        // A symlink nested inside a selected directory is refused too.
+        let nested_link = album.join("nested-link.txt");
+        std::os::unix::fs::symlink(&b, &nested_link).unwrap();
+        let refused_nested = run(&[Action::ZipMany { paths: vec![a.clone(), album.clone()], output: output.clone() }], &roots);
+        assert!(
+            refused_nested.terminal.error().is_some_and(|e| e.contains("isn't a regular file")),
+            "{:?}",
+            refused_nested.terminal.error()
+        );
+        assert!(!output.exists());
+        fs::remove_file(&nested_link).unwrap();
+        // An output nested inside a selected directory is refused before staging.
+        let inside_album = album.join("sub/photos.zip");
+        fs::create_dir(inside_album.parent().unwrap()).unwrap();
+        let refused_overlap = run(&[Action::ZipMany { paths: vec![a, album.clone()], output: inside_album.clone() }], &roots);
+        assert!(
+            refused_overlap.terminal.error().is_some_and(|e| e.contains("can't be saved inside")),
+            "{:?}",
+            refused_overlap.terminal.error()
+        );
+        assert!(!inside_album.exists());
+    }
+
+    #[test]
+    fn zip_many_copy_fallback_preserves_exec_bit_xattrs_and_resource_fork() {
+        use std::os::unix::fs::PermissionsExt;
+        struct ResetFallback(bool);
+        impl Drop for ResetFallback {
+            fn drop(&mut self) {
+                FORCE_ZIP_COPY_FALLBACK.with(|force| force.set(self.0));
+            }
+        }
+
+        let (_d, roots) = setup();
+        let h = &roots.home;
+        let script = h.join("Desktop/run.sh");
+        let dir = h.join("Desktop/Bundle");
+        let nested = dir.join("note.txt");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&script, b"#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&nested, b"inside bundle").unwrap();
+
+        let status = Command::new("/usr/bin/xattr").args(["-w", "com.voxi.roundtrip", "metadata"]).arg(&script).status().unwrap();
+        assert!(status.success());
+        let dir_status = Command::new("/usr/bin/xattr").args(["-w", "com.voxi.folder", "bundle-attr"]).arg(&dir).status().unwrap();
+        assert!(dir_status.success());
+        fs::write(script.join("..namedfork/rsrc"), b"rsrc-payload").unwrap();
+
+        let prev = FORCE_ZIP_COPY_FALLBACK.with(|force| {
+            let old = force.get();
+            force.set(true);
+            old
+        });
+        let _guard = ResetFallback(prev);
+
+        let output = h.join("Documents/fallback.zip");
+        let zipped = run(&[Action::ZipMany { paths: vec![script.clone(), dir.clone()], output: output.clone() }], &roots);
+        assert!(zipped.terminal.error().is_none(), "{:?}", zipped.terminal.error());
+        drop(_guard);
+
+        let dest = h.join("Documents/out-fallback");
+        let unzipped = run(&[Action::Unzip { path: output, destination: dest.clone() }], &roots);
+        assert!(unzipped.terminal.error().is_none(), "{:?}", unzipped.terminal.error());
+
+        let restored_script = dest.join("run.sh");
+        let restored_dir = dest.join("Bundle");
+        assert_eq!(fs::read(&restored_script).unwrap(), b"#!/bin/sh\necho ok\n");
+        assert_eq!(fs::symlink_metadata(&restored_script).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read(restored_dir.join("note.txt")).unwrap(), b"inside bundle");
+
+        let attr = Command::new("/usr/bin/xattr").args(["-p", "com.voxi.roundtrip"]).arg(&restored_script).output().unwrap();
+        assert!(attr.status.success());
+        assert_eq!(String::from_utf8_lossy(&attr.stdout).trim(), "metadata");
+        let dir_attr = Command::new("/usr/bin/xattr").args(["-p", "com.voxi.folder"]).arg(&restored_dir).output().unwrap();
+        assert!(dir_attr.status.success());
+        assert_eq!(String::from_utf8_lossy(&dir_attr.stdout).trim(), "bundle-attr");
+        assert_eq!(fs::read(restored_script.join("..namedfork/rsrc")).unwrap(), b"rsrc-payload");
+    }
+
+    #[test]
+    fn zip_many_staging_rejects_fifo_and_directory_swap_without_blocking() {
+        let (_d, roots) = setup();
+        let h = &roots.home;
+
+        // Replacing an inspected regular file with a FIFO is rejected immediately without blocking.
+        let regular = h.join("Desktop/sample.txt");
+        fs::write(&regular, b"hi").unwrap();
+        let expected_file = fs::symlink_metadata(&regular).unwrap();
+        fs::remove_file(&regular).unwrap();
+        let fifo_c = c_path(&regular, "fifo").unwrap();
+        // SAFETY: `fifo_c` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        let stage_dest = h.join("Documents/fifo-staged.txt");
+        let fifo_err = stage_regular_file(&regular, &expected_file, &stage_dest, &|| false).unwrap_err();
+        assert!(fifo_err.contains("changed before zipping"), "{fifo_err}");
+        assert!(!stage_dest.exists());
+
+        // A nested FIFO inside a selected directory refuses without archiving.
+        let holder = h.join("Pictures/Holder");
+        fs::create_dir(&holder).unwrap();
+        let nested_fifo = holder.join("pipe");
+        let nested_fifo_c = c_path(&nested_fifo, "fifo").unwrap();
+        // SAFETY: `nested_fifo_c` is NUL-terminated.
+        assert_eq!(unsafe { libc::mkfifo(nested_fifo_c.as_ptr(), 0o600) }, 0);
+        let archive = h.join("Documents/nested-pipe.zip");
+        let nested_out = run(&[Action::ZipMany { paths: vec![holder], output: archive.clone() }], &roots);
+        assert!(nested_out.terminal.error().is_some_and(|e| e.contains("isn't a regular file")), "{:?}", nested_out.terminal.error());
+        assert!(!archive.exists());
+
+        // Replacing an inspected directory with a symlink is caught on O_NOFOLLOW open and never leaks outside files.
+        let swap_dir = h.join("Pictures/SwapDir");
+        fs::create_dir(&swap_dir).unwrap();
+        fs::write(swap_dir.join("secret.txt"), b"inside").unwrap();
+        let expected_dir = fs::symlink_metadata(&swap_dir).unwrap();
+        let outside = h.join("Downloads/Outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("leak.txt"), b"outside").unwrap();
+        fs::remove_dir_all(&swap_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, &swap_dir).unwrap();
+
+        let staged_dir = h.join("Documents/staged-swap-dir");
+        let swap_err = stage_directory(&swap_dir, &expected_dir, &staged_dir, &|| false).unwrap_err();
+        assert!(swap_err.contains("changed before zipping"), "{swap_err}");
+        assert!(!staged_dir.exists());
     }
 
     #[test]

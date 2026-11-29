@@ -67,10 +67,15 @@ pub fn patterns() -> Vec<Pattern> {
             |c| Some(Intent::ImagesToPdf { src: typed_src(c, 1, FileType::Images)?, output: cap(c, 2).map(|s| clean_name(&s)) }),
         ),
         pat("merge_pdf", r"^(?:merge|combine|join)\s+(.+?)(?:\s+(?:into|as|to)\s+(.+))?$", |c| {
-            Some(Intent::MergePdf {
-                src: typed_src(c, 1, FileType::Pdfs)?,
-                output: cap(c, 2).map(|s| output_name(&s)).unwrap_or_else(|| "merged.pdf".into()),
-            })
+            let target = cap(c, 2);
+            if target.as_deref().is_some_and(super::archives::is_zip_target) {
+                return None;
+            }
+            let output = target.map(|s| output_name(&s)).unwrap_or_else(|| "merged.pdf".into());
+            if output.to_ascii_lowercase().ends_with(".zip") {
+                return Some(Intent::Zip { src: super::src(c, 1)?, output: Some(output) });
+            }
+            Some(Intent::MergePdf { src: typed_src(c, 1, FileType::Pdfs)?, output })
         }),
     ]
 }

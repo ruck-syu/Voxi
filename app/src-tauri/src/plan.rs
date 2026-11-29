@@ -1254,7 +1254,9 @@ impl<'a> Planner<'a> {
                 Action::ConvertImage { path, output, .. } => (vec![path.clone()], vec![output.clone()]),
                 // The original is copied to `backup`, then `path` is resized in place.
                 Action::ResizeImage { path, backup, .. } => (vec![path.clone()], vec![backup.clone()]),
-                Action::ImagesToPdf { paths, output } | Action::MergePdf { paths, output } => (paths.clone(), vec![output.clone()]),
+                Action::ImagesToPdf { paths, output } | Action::MergePdf { paths, output } | Action::ZipMany { paths, output } => {
+                    (paths.clone(), vec![output.clone()])
+                }
                 Action::SplitPdf { path, output_dir } => (vec![path.clone()], vec![output_dir.clone()]),
                 Action::ExtractPages { path, output, .. } => (vec![path.clone()], vec![output.clone()]),
                 Action::Zip { path, output } => (vec![path.clone()], vec![output.clone()]),
@@ -1461,7 +1463,9 @@ impl<'a> Planner<'a> {
                     Action::CreateFolder { path } if matches!(intent, Intent::CreateFolders { .. }) => Some(path.clone()),
                     Action::Rename { path, new_name } => Some(path.with_file_name(new_name)),
                     Action::Move { to, .. } | Action::Copy { to, .. } => Some(to.clone()),
-                    Action::ConvertImage { output, .. } | Action::Zip { output, .. } => Some(output.clone()),
+                    Action::ConvertImage { output, .. } | Action::Zip { output, .. } | Action::ZipMany { output, .. } => {
+                        Some(output.clone())
+                    }
                     Action::Unzip { destination, .. } => Some(destination.clone()),
                     Action::ResizeImage { path, .. } => Some(path.clone()),
                     _ => None,
@@ -1703,25 +1707,47 @@ impl<'a> Planner<'a> {
     }
 
     fn zip(&mut self, src: &Source, output: Option<&str>, several: bool) -> Result<String, Stop> {
-        let (paths, _) = self.expand_nonempty(src)?;
-        if paths.len() != 1 && (!several || output.is_some()) {
-            return problem(
-                "Name one file or folder to zip. To archive several files together, put them in one folder and zip that folder.",
-            );
-        }
+        let (paths, label) = self.expand_nonempty(src)?;
         for p in &paths {
             self.check(p)?;
             if self.roots.is_root(p) {
                 return problem(format!("Zipping all of {} isn't supported; name a folder inside it.", file_name(p)));
             }
-            let default = format!("{}.zip", file_name(p));
-            let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
-            self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
-            if paths.len() == 1 {
-                return Ok(format!("Zip {} into {}", file_name(p), file_name(&out)));
-            }
         }
-        Ok(format!("Zip {} into separate archives", count_label(&paths)))
+        // A chain step without a name ("zip them") keeps one archive per item.
+        if paths.len() == 1 || (several && output.is_none()) {
+            for p in &paths {
+                let default = format!("{}.zip", file_name(p));
+                let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
+                self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
+                if paths.len() == 1 {
+                    return Ok(format!("Zip {} into {}", file_name(p), file_name(&out)));
+                }
+            }
+            return Ok(format!("Zip {} into separate archives", count_label(&paths)));
+        }
+        let default = match src {
+            Source::Set { filter: Filter { name_contains: Some(n), .. }, .. } => n.clone(),
+            // A result list or Finder selection has no folder name to borrow.
+            Source::Set { folder: None, filter } if self.scope.is_some() => match filter.file_type {
+                Some(FileType::Images) => "images",
+                Some(FileType::Screenshots) => "screenshots",
+                Some(FileType::Pdfs) => "pdfs",
+                Some(FileType::Videos) => "videos",
+                Some(FileType::Documents) => "documents",
+                Some(FileType::Audio) => "audio",
+                Some(FileType::Installers) => "installers",
+                Some(FileType::Archives) => "archives",
+                _ => "archive",
+            }
+            .into(),
+            _ if label.trim().is_empty() => "archive".into(),
+            _ => label.clone(),
+        };
+        let (out, note) = self.output_path(output.unwrap_or(&default), paths[0].parent().unwrap(), "zip")?;
+        let n = paths.len();
+        self.push(Action::ZipMany { paths, output: out.clone() }, note);
+        Ok(format!("Zip {n} {} into {}", plural(n, "item", "items"), file_name(&out)))
     }
 
     fn unzip(&mut self, src: &Source, destination: Option<&str>, chain_folders: &HashSet<PathBuf>) -> Result<String, Stop> {

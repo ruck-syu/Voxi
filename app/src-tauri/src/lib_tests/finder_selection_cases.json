@@ -24,7 +24,6 @@
     "files": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf", "Downloads/Trip/other.png"],
     "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf"],
     "command": "sort by type",
-    "known_failure": {"reason": "Finder selection support is in progress on feat/sort-selection-by-type.", "error_contains": "NotUnderstood"},
     "expect": {
       "plan": [["create_folder", "Images", "~/Downloads/Trip"], ["move", "beach.png", "~/Downloads/Trip/Images"], ["create_folder", "PDFs", "~/Downloads/Trip"], ["move", "ticket.pdf", "~/Downloads/Trip/PDFs"]],
       "remove": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf"],

@@ -6,27 +6,38 @@ use std::{
     process::Command,
 };
 
-// A generated 1×1 RGB PNG. The PDF and image tools need decodable input.
+// A generated 4×4 RGB PNG. It is large enough to test in-place resizing.
 const PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90,
-    0x77, 0x53, 0xde, 0, 0, 0, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x70, 0x2a, 0x9f, 9, 0, 2, 0x51, 1, 0x53, 0x0b, 0xb3, 0x9a,
-    0xb0, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0, 0, 0, 38, 147, 9, 41, 0, 0, 0, 16, 73,
+    68, 65, 84, 120, 156, 99, 152, 96, 236, 2, 71, 12, 196, 113, 0, 176, 99, 16, 113, 121, 93, 193, 70, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+    66, 96, 130,
 ];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Case {
     name: String,
+    #[serde(default)]
+    cause: String,
     files: Vec<String>,
     #[serde(default)]
     directories: Vec<String>,
+    #[serde(default)]
+    archives: BTreeMap<PathBuf, PathBuf>,
     selected: Vec<String>,
-    command: String,
+    command: Commands,
     selection_notice: Option<String>,
     #[serde(default)]
     local_model: bool,
     known_failure: Option<KnownFailure>,
     expect: Expected,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Commands {
+    One(String),
+    Many(Vec<String>),
 }
 
 #[derive(Deserialize)]
@@ -45,12 +56,25 @@ enum Expected {
         remove: Vec<PathBuf>,
         #[serde(default)]
         add: BTreeMap<PathBuf, Addition>,
+        #[serde(default)]
+        undo_directories: Vec<PathBuf>,
     },
     Problem {
         problem: String,
     },
     NotUnderstood {
         not_understood: String,
+    },
+    Refusal {
+        refusal: bool,
+    },
+    Info {
+        info: String,
+        rows: Vec<String>,
+        total: usize,
+    },
+    Finder {
+        finder: PathBuf,
     },
 }
 
@@ -62,6 +86,7 @@ enum Addition {
     PdfPages(usize),
     ZipEntries(Vec<String>),
     Jpeg,
+    PngWidth(u32),
 }
 
 // None denotes a directory. Files are compared byte for byte.
@@ -88,7 +113,25 @@ fn layout(home: &Path, include_trash: bool) -> Result<Layout, String> {
     for folder in FIXTURE_FOLDERS.into_iter().chain(include_trash.then_some(".Trash")) {
         collect(home, Path::new(folder), &mut entries).map_err(|e| format!("inspect {folder}: {e}"))?;
     }
-    Ok(entries)
+    // Keep the backup layout and contents visible while normalizing its clock-based directory.
+    Ok(entries.into_iter().map(|(path, entry)| (normalized_backup(path), entry)).collect())
+}
+
+fn normalized_backup(path: PathBuf) -> PathBuf {
+    let parts: Vec<_> = path.iter().collect();
+    if parts.len() >= 4
+        && parts[1] == "_to_delete"
+        && parts[2] == ".voxi-originals"
+        && parts[3].to_str().is_some_and(|part| chrono::NaiveDateTime::parse_from_str(part, "%Y%m%d-%H%M%S").is_ok())
+    {
+        return parts[..3]
+            .iter()
+            .copied()
+            .chain(std::iter::once(std::ffi::OsStr::new("{stamp}")))
+            .chain(parts[4..].iter().copied())
+            .collect();
+    }
+    path
 }
 
 fn check_layout(stage: &str, expected: &Layout, actual: &Layout) -> Result<(), String> {
@@ -147,12 +190,17 @@ fn expected_entry(kind: &Addition, path: &Path, home: &Path, before: &Layout, ac
         Addition::Jpeg if !bytes.starts_with(&[0xff, 0xd8, 0xff]) || !bytes.ends_with(&[0xff, 0xd9]) => {
             return Err(format!("{path:?} is not a JPEG"));
         }
+        Addition::PngWidth(width)
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(16..20) != Some(width.to_be_bytes().as_slice()) =>
+        {
+            return Err(format!("{path:?} is not a {width}px-wide PNG"));
+        }
         _ => {}
     }
     Ok(Some(bytes.clone()))
 }
 
-fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
+fn run_case(case: &Case, command: &str, model_dir: Option<&Path>) -> Result<(), String> {
     let fixture = Fixture::new();
     let home = &fixture.home;
     // Production uses the system Trash. The existing test backend uses this folder.
@@ -166,6 +214,21 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
         let path = home.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, if file.ends_with(".png") { PNG } else { file.as_bytes() }).unwrap();
+    }
+    for (archive, member) in &case.archives {
+        check_path(archive, false);
+        check_path(member, false);
+        let archive = home.join(archive);
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        let member = home.join(member);
+        let status = Command::new("/usr/bin/zip")
+            .current_dir(member.parent().unwrap())
+            .args(["-q", "-X"])
+            .arg(archive)
+            .arg(member.file_name().unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
     let original = layout(home, false)?;
     let before = layout(home, true)?;
@@ -182,6 +245,37 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
     if !notice_matches {
         return Err(format!("Finder notice: expected {:?}, got {notice:?}", case.selection_notice));
     }
+    if let Expected::Finder { finder } = &case.expect {
+        // The real executor calls /usr/bin/open. Check the concrete Finder action
+        // without opening a window for every wording in the corpus.
+        let scope = fixture.state.result_scope.lock().unwrap().current.clone();
+        let (intent, scoped) = scope::prepare(command, scope.as_ref()).map_err(|error| error.to_string())?;
+        let roots = fixture.state.roots.read().unwrap();
+        let history = fixture.state.history.lock().unwrap();
+        let planned = Planner::new(&roots, &HashMap::new()).with_scope(scope.filter(|_| scoped)).plan(&intent, &history);
+        let expected = Action::OpenInFinder { path: home.join(finder), reveal: true };
+        match planned {
+            Ok(Planned::Direct { action, .. }) if action == expected => {}
+            other => {
+                return Err(format!(
+                    "expected Finder action for {finder:?}, got {}",
+                    match other {
+                        Ok(Planned::Direct { action, .. }) => format!("{action:?}"),
+                        Ok(_) => "a different plan".into(),
+                        Err(error) => format!("{error:?}"),
+                    }
+                ));
+            }
+        }
+        return check_layout("after Finder planning", &before, &layout(home, true)?);
+    }
+    let month = case
+        .selected
+        .first()
+        .and_then(|path| fs::metadata(home.join(path)).ok())
+        .and_then(|metadata| metadata.created().ok())
+        .map(|date| chrono::DateTime::<chrono::Local>::from(date).format("%Y-%m").to_string());
+    let expand_month = |value: &str| value.replace("{month}", month.as_deref().unwrap_or("{month}"));
     let plan_command = |text: &str, request, undo_of, model_dir: Option<&Path>| {
         plan_input_routed(
             &fixture.state,
@@ -199,14 +293,24 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
             },
         )
     };
-    let outcome = plan_command(&case.command, 1, None, model_dir);
+    let outcome = plan_command(command, 1, None, model_dir);
     check_layout("after preview", &before, &layout(home, true)?)?;
-    let (plan, remove, add) = match (&case.expect, &outcome) {
-        (Expected::Changes { plan, remove, add }, _) => (plan, remove, add),
+    let (plan, remove, add, undo_directories) = match (&case.expect, &outcome) {
+        (Expected::Changes { plan, remove, add, undo_directories }, _) => (plan, remove, add, undo_directories),
         (Expected::Problem { problem }, Outcome::Problem { message }) if message.contains(problem) => {
             return check_refusal(&fixture.state);
         }
-        (Expected::NotUnderstood { not_understood }, Outcome::NotUnderstood { text }) if text == not_understood => {
+        (Expected::NotUnderstood { not_understood }, Outcome::NotUnderstood { text })
+            if text == &not_understood.replace("{command}", command) =>
+        {
+            return check_refusal(&fixture.state);
+        }
+        (Expected::Refusal { refusal: true }, Outcome::NotUnderstood { .. } | Outcome::Problem { .. }) => {
+            return check_refusal(&fixture.state);
+        }
+        (Expected::Info { info, rows: expected, total: count }, Outcome::Info { title, rows, total, .. })
+            if title.contains(info) && total == count && rows.iter().map(|row| &row.name).eq(expected) =>
+        {
             return check_refusal(&fixture.state);
         }
         (expected, _) => return Err(format!("expected {expected:?}, got {outcome:?}")),
@@ -219,10 +323,9 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
     }
     if total != plan.len()
         || items.len() != total
-        || items
-            .iter()
-            .zip(plan)
-            .any(|(item, (kind, primary, detail))| item.kind != *kind || item.primary != *primary || !item.detail.contains(detail))
+        || items.iter().zip(plan).any(|(item, (kind, primary, detail))| {
+            item.kind != *kind || item.primary != expand_month(primary) || !item.detail.contains(&expand_month(detail))
+        })
     {
         return Err(format!("preview: expected {plan:?}, got {items:?}"));
     }
@@ -238,8 +341,9 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
             assert!(expected.remove(path).is_some(), "missing fixture removal {path:?}");
         }
         for (path, kind) in add {
-            check_path(path, true);
-            expected.insert(path.clone(), expected_entry(kind, path, home, &before, &after)?);
+            let path = PathBuf::from(expand_month(&path.to_string_lossy()));
+            check_path(&path, true);
+            expected.insert(path.clone(), expected_entry(kind, &path, home, &before, &after)?);
         }
         check_layout("after execute", &expected, &after)
     })();
@@ -251,6 +355,11 @@ fn run_case(case: &Case, model_dir: Option<&Path>) -> Result<(), String> {
     if !matches!(result.status, model::RunStatus::Completed) {
         return Err(format!("undo: {result:?}"));
     }
+    let mut original = original;
+    for dir in undo_directories {
+        check_path(dir, false);
+        original.insert(dir.clone(), None);
+    }
     check_layout("after undo", &original, &layout(home, false)?)?;
     result_check
 }
@@ -261,36 +370,63 @@ fn check_refusal(state: &AppState) -> Result<(), String> {
 
 #[test]
 fn finder_selection_bench() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!("finder_selection_cases.json")).expect("valid Finder selection corpus");
+    let cases = [include_str!("finder_selection_cases.json"), include_str!("finder_selection_wording.json")]
+        .into_iter()
+        .flat_map(|data| serde_json::from_str::<Vec<Case>>(data).expect("valid Finder selection corpus"));
+    let known_failures: BTreeMap<String, KnownFailure> =
+        serde_json::from_str(include_str!("finder_selection_known_failures.json")).expect("valid Finder known failures");
+    let mut seen_known = std::collections::BTreeSet::new();
     let model_dir = std::env::var_os("VOXI_PLAN_MODEL_DIR")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .filter(|dir| voxi_tiny_native::PLAN_FILES.iter().all(|file| dir.join(file).is_file()));
     let (mut passed, mut known, mut skipped) = (0, 0, 0);
     let mut failures = Vec::new();
+    let mut by_cause = BTreeMap::<&str, [usize; 4]>::new();
+    let cases: Vec<_> = cases.collect();
     for case in &cases {
-        let label = format!("{} ({})", case.name, case.command);
-        if case.local_model && model_dir.is_none() {
-            skipped += 1;
-            println!("SKIP {label}: set VOXI_PLAN_MODEL_DIR to a local model package");
-            continue;
-        }
-        let error = match (run_case(case, model_dir.as_deref().filter(|_| case.local_model)), &case.known_failure) {
-            (Ok(()), None) => {
-                passed += 1;
-                println!("PASS {label}");
-                continue;
-            }
-            (Err(error), Some(failure)) if error.contains(&failure.error_contains) => {
-                known += 1;
-                println!("KNOWN FAIL {label}: {} ({error})", failure.reason);
-                continue;
-            }
-            (Ok(()), Some(_)) => "unexpected pass; remove the known_failure marker".into(),
-            (Err(error), _) => error,
+        let commands = match &case.command {
+            Commands::One(command) => std::slice::from_ref(command),
+            Commands::Many(commands) => commands,
         };
-        println!("FAIL {label}: {error}");
-        failures.push(case.name.as_str());
+        assert!(!commands.is_empty(), "no commands for {}", case.name);
+        let totals = by_cause.entry(if case.cause.is_empty() { "original" } else { &case.cause }).or_default();
+        for command in commands {
+            let label = format!("{} ({command})", case.name);
+            let failure = known_failures.get(command).inspect(|_| assert!(seen_known.insert(command.clone())));
+            assert!(failure.is_none() || case.known_failure.is_none());
+            if case.local_model && model_dir.is_none() {
+                skipped += 1;
+                totals[3] += 1;
+                println!("SKIP {label}: set VOXI_PLAN_MODEL_DIR to a local model package");
+                continue;
+            }
+            let error =
+                match (run_case(case, command, model_dir.as_deref().filter(|_| case.local_model)), failure.or(case.known_failure.as_ref()))
+                {
+                    (Ok(()), None) => {
+                        passed += 1;
+                        totals[0] += 1;
+                        println!("PASS {label}");
+                        continue;
+                    }
+                    (Err(error), Some(failure)) if error.contains(&failure.error_contains) => {
+                        known += 1;
+                        totals[2] += 1;
+                        println!("KNOWN FAIL {label}: {} ({error})", failure.reason);
+                        continue;
+                    }
+                    (Ok(()), Some(_)) => "unexpected pass; remove the known_failure marker".into(),
+                    (Err(error), _) => error,
+                };
+            println!("FAIL {label}: {error}");
+            totals[1] += 1;
+            failures.push(label);
+        }
+    }
+    assert_eq!(seen_known.len(), known_failures.len(), "stale known failure markers");
+    for (cause, [pass, fail, known, skip]) in by_cause {
+        println!("  {cause}: {pass} passed, {fail} failed, {known} known, {skip} skipped");
     }
     println!("Finder selection: {passed} passed, {known} known failures, {skipped} skipped, {} failed", failures.len());
     assert!(failures.is_empty(), "failed Finder selection cases: {}", failures.join(", "));

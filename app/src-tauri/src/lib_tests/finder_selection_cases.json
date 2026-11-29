@@ -1,0 +1,217 @@
+[
+  {
+    "name": "issue-29-pdf",
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/other.png"],
+    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png"],
+    "command": "create pdf using these images",
+    "expect": {
+      "plan": [["images_to_pdf", "2 images", "images.pdf"]],
+      "add": {"Downloads/Trip/images.pdf": {"pdf_pages": 2}}
+    }
+  },
+  {
+    "name": "issue-29-zip",
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/other.png"],
+    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png"],
+    "command": "create a zip using these photos",
+    "expect": {
+      "plan": [["zip", "2 items", "images.zip"]],
+      "add": {"Downloads/Trip/images.zip": {"zip_entries": ["beach.png", "sunset.png"]}}
+    }
+  },
+  {
+    "name": "issue-29-sort-by-type",
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf", "Downloads/Trip/other.png"],
+    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf"],
+    "command": "sort by type",
+    "known_failure": {"reason": "Finder selection support is in progress on feat/sort-selection-by-type.", "error_contains": "NotUnderstood"},
+    "expect": {
+      "plan": [["create_folder", "Images", "~/Downloads/Trip"], ["move", "beach.png", "~/Downloads/Trip/Images"], ["create_folder", "PDFs", "~/Downloads/Trip"], ["move", "ticket.pdf", "~/Downloads/Trip/PDFs"]],
+      "remove": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf"],
+      "add": {
+        "Downloads/Trip/Images": "directory",
+        "Downloads/Trip/Images/beach.png": {"from": "Downloads/Trip/beach.png"},
+        "Downloads/Trip/PDFs": "directory",
+        "Downloads/Trip/PDFs/ticket.pdf": {"from": "Downloads/Trip/ticket.pdf"}
+      }
+    }
+  },
+  {
+    "name": "pdf-filters-selected-text-file",
+    "files": ["Pictures/beach.png", "Pictures/notes.txt", "Pictures/sunset.png", "Pictures/other.png"],
+    "selected": ["Pictures/beach.png", "Pictures/notes.txt", "Pictures/sunset.png"],
+    "command": "make a pdf of these images",
+    "expect": {
+      "plan": [["images_to_pdf", "2 images", "images.pdf"]],
+      "add": {"Pictures/images.pdf": {"pdf_pages": 2}}
+    }
+  },
+  {
+    "name": "pdf-from-one-selected-image",
+    "files": ["Pictures/beach.png", "Pictures/other.png"],
+    "selected": ["Pictures/beach.png"],
+    "command": "make a pdf from the selected photos",
+    "expect": {
+      "plan": [["images_to_pdf", "1 images", "images.pdf"]],
+      "add": {"Pictures/images.pdf": {"pdf_pages": 1}}
+    }
+  },
+  {
+    "name": "pdf-refuses-text-only-selection",
+    "files": ["Pictures/beach.png", "Pictures/notes.txt"],
+    "selected": ["Pictures/notes.txt"],
+    "command": "create pdf using these images",
+    "expect": {"problem": "No files match"}
+  },
+  {
+    "name": "zip-single-selected-file-with-spaces",
+    "files": ["Downloads/meeting notes.txt", "Downloads/other.txt"],
+    "selected": ["Downloads/meeting notes.txt"],
+    "command": "zip these files",
+    "expect": {
+      "plan": [["zip", "meeting notes.txt", "meeting notes.txt.zip"]],
+      "add": {"Downloads/meeting notes.txt.zip": {"zip_entries": ["Downloads/meeting notes.txt"]}}
+    }
+  },
+  {
+    "name": "zip-mixed-selection",
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf", "Downloads/Trip/other.pdf"],
+    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/ticket.pdf"],
+    "command": "zip these files",
+    "expect": {
+      "plan": [["zip", "2 items", "archive.zip"]],
+      "add": {"Downloads/Trip/archive.zip": {"zip_entries": ["beach.png", "ticket.pdf"]}}
+    }
+  },
+  {
+    "name": "zip-selected-photos-filters-ticket",
+    "files": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/ticket.pdf"],
+    "selected": ["Downloads/Trip/beach.png", "Downloads/Trip/sunset.png", "Downloads/Trip/ticket.pdf"],
+    "command": "make a zip archive using these photos called vacation.zip",
+    "expect": {
+      "plan": [["zip", "2 items", "vacation.zip"]],
+      "add": {"Downloads/Trip/vacation.zip": {"zip_entries": ["beach.png", "sunset.png"]}}
+    }
+  },
+  {
+    "name": "convert-only-selected-images",
+    "files": ["Pictures/beach.png", "Pictures/sunset.png", "Pictures/to keep.png", "Pictures/ticket.pdf"],
+    "selected": ["Pictures/beach.png", "Pictures/sunset.png", "Pictures/ticket.pdf"],
+    "command": "convert these images to jpg",
+    "expect": {
+      "plan": [["convert_image", "beach.png", "beach.jpg"], ["convert_image", "sunset.png", "sunset.jpg"]],
+      "add": {"Pictures/beach.jpg": "jpeg", "Pictures/sunset.jpg": "jpeg"}
+    }
+  },
+  {
+    "name": "convert-uses-fresh-name",
+    "files": ["Pictures/shore.png", "Pictures/shore.jpg"],
+    "selected": ["Pictures/shore.png"],
+    "command": "convert it to jpg",
+    "expect": {
+      "plan": [["convert_image", "shore.png", "shore 2.jpg"]],
+      "add": {"Pictures/shore 2.jpg": "jpeg"}
+    }
+  },
+  {
+    "name": "rename-selected-file-with-unicode-and-spaces",
+    "files": ["Downloads/会議 notes.txt", "Downloads/other.txt"],
+    "selected": ["Downloads/会議 notes.txt"],
+    "command": "rename it to \"会議 minutes\"",
+    "expect": {
+      "plan": [["rename", "会議 notes.txt", "会議 minutes.txt"]],
+      "remove": ["Downloads/会議 notes.txt"],
+      "add": {"Downloads/会議 minutes.txt": {"from": "Downloads/会議 notes.txt"}}
+    }
+  },
+  {
+    "name": "rename-it-refuses-multiple-selection",
+    "files": ["Downloads/draft.txt", "Downloads/notes.txt"],
+    "selected": ["Downloads/draft.txt", "Downloads/notes.txt"],
+    "command": "rename it to final.txt",
+    "expect": {"problem": "Name a file or its position"}
+  },
+  {
+    "name": "copy-only-selected-pdfs",
+    "files": ["Downloads/draft.pdf", "Downloads/notes.txt", "Downloads/unselected.pdf"],
+    "selected": ["Downloads/draft.pdf", "Downloads/notes.txt"],
+    "command": "copy these PDFs to Desktop",
+    "expect": {
+      "plan": [["copy", "draft.pdf", "→ ~/Desktop"]],
+      "add": {"Desktop/draft.pdf": {"from": "Downloads/draft.pdf"}}
+    }
+  },
+  {
+    "name": "copy-second-position-from-finder-order",
+    "files": ["Downloads/a.txt", "Downloads/z.txt", "Downloads/unselected.txt"],
+    "selected": ["Downloads/z.txt", "Downloads/a.txt"],
+    "command": "copy the second file to Desktop",
+    "expect": {
+      "plan": [["copy", "a.txt", "→ ~/Desktop"]],
+      "add": {"Desktop/a.txt": {"from": "Downloads/a.txt"}}
+    }
+  },
+  {
+    "name": "move-mixed-selection-across-folders",
+    "files": ["Downloads/Trip/draft.pdf", "Pictures/beach.png", "Downloads/Trip/ticket.pdf", "Pictures/sunset.png"],
+    "selected": ["Downloads/Trip/draft.pdf", "Pictures/beach.png"],
+    "command": "move these files to Documents",
+    "expect": {
+      "plan": [["move", "draft.pdf", "→ ~/Documents"], ["move", "beach.png", "→ ~/Documents"]],
+      "remove": ["Downloads/Trip/draft.pdf", "Pictures/beach.png"],
+      "add": {"Documents/draft.pdf": {"from": "Downloads/Trip/draft.pdf"}, "Documents/beach.png": {"from": "Pictures/beach.png"}}
+    }
+  },
+  {
+    "name": "trash-only-selected-files",
+    "files": ["Downloads/draft.pdf", "Downloads/meeting notes.txt", "Downloads/to keep.txt"],
+    "selected": ["Downloads/draft.pdf", "Downloads/meeting notes.txt"],
+    "command": "trash these files",
+    "expect": {
+      "plan": [["trash", "draft.pdf", "→ Trash"], ["trash", "meeting notes.txt", "→ Trash"]],
+      "remove": ["Downloads/draft.pdf", "Downloads/meeting notes.txt"],
+      "add": {".Trash/draft.pdf": {"from": "Downloads/draft.pdf"}, ".Trash/meeting notes.txt": {"from": "Downloads/meeting notes.txt"}}
+    }
+  },
+  {
+    "name": "move-file-leaves-selected-folder-alone",
+    "files": ["Downloads/Trip/beach.png", "Downloads/ticket.pdf", "Downloads/to keep.txt"],
+    "selected": ["Downloads/Trip", "Downloads/ticket.pdf"],
+    "selection_notice": "1 folder left out",
+    "command": "move these files to Documents",
+    "expect": {
+      "plan": [["move", "ticket.pdf", "→ ~/Documents"]],
+      "remove": ["Downloads/ticket.pdf"],
+      "add": {"Documents/ticket.pdf": {"from": "Downloads/ticket.pdf"}}
+    }
+  },
+  {
+    "name": "folder-only-selection-refuses",
+    "files": ["Downloads/to keep.txt"],
+    "directories": ["Downloads/Trip"],
+    "selected": ["Downloads/Trip"],
+    "selection_notice": "1 folder left out",
+    "command": "move these to Documents",
+    "expect": {"not_understood": "move these to Documents"}
+  },
+  {
+    "name": "empty-selection-refuses",
+    "files": ["Downloads/to keep.txt"],
+    "selected": [],
+    "selection_notice": "Nothing was selected in Finder.",
+    "command": "move these files to Documents",
+    "expect": {"not_understood": "move these files to Documents"}
+  },
+  {
+    "name": "local-model-copy-selected-pdfs",
+    "files": ["Downloads/draft.pdf", "Downloads/notes.txt", "Downloads/unselected.pdf"],
+    "selected": ["Downloads/draft.pdf", "Downloads/notes.txt"],
+    "command": "Could the selected PDFs be duplicated in Documents?",
+    "local_model": true,
+    "known_failure": {"reason": "The router disables model fallback while a Finder selection is active.", "error_contains": "NotUnderstood"},
+    "expect": {
+      "plan": [["copy", "draft.pdf", "→ ~/Documents"]],
+      "add": {"Documents/draft.pdf": {"from": "Downloads/draft.pdf"}}
+    }
+  }
+]

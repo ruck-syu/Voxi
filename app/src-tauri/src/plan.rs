@@ -905,15 +905,20 @@ impl<'a> Planner<'a> {
                         .transpose()
                         .map_err(Stop::Problem)?;
                     let mut paths = Vec::new();
-                    for path in scope.paths() {
-                        self.check(&path)?;
-                        if boundary.is_none_or(|folder| crate::scope::is_nested_in(&path, folder))
-                            && matches_prepared(&path, filter, self.now, contains.as_ref(), starts.as_ref())
+                    let selection = scope.paths();
+                    let selected = match &filter.result_rows {
+                        Some(rows) => selection.get(rows.clone()).ok_or_else(|| Stop::Problem("The displayed results changed.".into()))?,
+                        None => &selection,
+                    };
+                    for path in selected {
+                        self.check(path)?;
+                        if boundary.is_none_or(|folder| crate::scope::is_nested_in(path, folder))
+                            && matches_prepared(path, filter, self.now, contains.as_ref(), starts.as_ref())
                         {
                             if !read_only && path.parent().is_some_and(|parent| self.in_package(parent)) {
                                 return problem("File sets can't change items inside a macOS package.");
                             }
-                            paths.push(path);
+                            paths.push(path.clone());
                         }
                     }
                     let folder = scope.folder.clone();
@@ -925,6 +930,9 @@ impl<'a> Planner<'a> {
                         nested: 0,
                         skipped_note: String::new(),
                     });
+                }
+                if filter.result_rows.is_some() {
+                    return problem("Select files or run a list command before using result positions.");
                 }
                 let (dirs, label) = self.set_folders(folder.as_deref(), filter, read_only)?;
                 let direct = direct_by_default && !Self::includes_nested_files(folder.as_deref(), filter);
@@ -1241,7 +1249,7 @@ impl<'a> Planner<'a> {
 
     fn number(&mut self, src: &Source, base: &str, width: usize) -> Result<String, Stop> {
         let (mut paths, label) = self.expand_nonempty(src)?;
-        if self.scope.as_ref().is_none_or(|scope| scope.label != crate::finder_selection::LABEL) {
+        if self.scope.as_ref().is_none_or(|scope| scope.label != crate::scope::FINDER_SELECTION_LABEL) {
             paths.sort_by_key(|p| (created(p), file_name(p)));
         }
         for (i, p) in paths.iter().enumerate() {
@@ -2257,6 +2265,16 @@ impl<'a> NameNeedle<'a> {
     }
 }
 
+pub(crate) fn matches_file_type(p: &Path, f: &Filter) -> bool {
+    let e = ext_of(p);
+    let type_ok = match f.file_type {
+        None => true,
+        Some(FileType::Screenshots) => is_screenshot(p),
+        Some(t) => t.accepts_ext(&e),
+    };
+    type_ok && f.ext.as_ref().is_none_or(|exts| exts.contains(&e))
+}
+
 fn matches_prepared(
     p: &Path,
     f: &Filter,
@@ -2264,16 +2282,7 @@ fn matches_prepared(
     contains: Option<&NameNeedle<'_>>,
     starts: Option<&NameNeedle<'_>>,
 ) -> bool {
-    let e = ext_of(p);
-    let type_ok = match f.file_type {
-        None => true,
-        Some(FileType::Screenshots) => is_screenshot(p),
-        Some(t) => t.accepts_ext(&e),
-    };
-    if !type_ok {
-        return false;
-    }
-    if f.ext.as_ref().is_some_and(|exts| !exts.contains(&e)) {
+    if !matches_file_type(p, f) {
         return false;
     }
     if contains.is_some() || starts.is_some() {

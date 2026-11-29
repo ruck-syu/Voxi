@@ -9,14 +9,17 @@ pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
     let ordinal = r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|last|\d+(?:st|nd|rd|th)";
     let names = r"files?|items?|ones?|1|things?|results|(?:file\s*)?names?";
     let types = r"images?|photos?|pictures?|pics?|pdfs?|videos?|documents?|docs?|screenshots?|archives?|zips?|installers?|audio|jpe?gs?|pngs?|heics?|webps?";
+    let plural_types = r"(?:image|photo|picture|pic|pdf|video|document|doc|screenshot|archive|zip|installer|jpe?g|png|heic|webp)s|audio";
     let picked = r"i\s+(?:picked|selected|chose|highlighted)";
     Regex::new(&format!(
         r"(?ix)\x23(?P<hash>\d+)\b|\b(?:
-          (?:the\s+)?(?P<ordinal>{ordinal})(?:\s+(?:selected\s+)?(?:{names}|{types})(?:\s+{picked})?)?|
+          (?:the\s+)?(?P<edge>first|last)\s+(?P<count>\d+)(?:\s+{names})?|
+          (?:these|those)\s+(?P<assert_count>\d+)(?:\s+{names})?|
+          (?:the\s+)?(?P<ordinal>{ordinal})(?:\s+(?:selected\s+)?(?:(?P<ordinal_type>{types})|{names})(?:\s+{picked})?)?|
           (?:the\s+)?(?:file|item|number)\s+(?P<number>\d+)|
           (?:(?:only|just)\s+)?(?:all\s+(?:of\s+)?)?(?:(?:the|my)\s+)?(?:
             (?:these|those|listed|search|selected|chosen|highlighted)\s+(?:(?P<typed>{types})|{names})|
-            (?P<filtered>{types})\s+(?:from|in)\s+(?:(?:my|the)\s+)?selection|
+            (?P<filtered>{plural_types})\s+(?:from|in)\s+(?:(?:my|the)\s+)?selection|
             (?:(?P<picked_type>{types})|{names})\s+{picked}|
             (?:what|everything)\s+{picked}|
             (?P<single>(?:this|that)(?:\s+(?:(?P<single_type>{types})|{names}))?|it|file)|
@@ -28,7 +31,9 @@ pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) fn type_noun<'a>(reference: &Captures<'a>) -> Option<&'a str> {
-    ["typed", "picked_type", "single_type", "filtered"].into_iter().find_map(|name| reference.name(name).map(|m| m.as_str()))
+    ["typed", "picked_type", "single_type", "filtered", "ordinal_type"]
+        .into_iter()
+        .find_map(|name| reference.name(name).map(|m| m.as_str()))
 }
 
 /// Sort only accepts references to the whole selection. Typed or positional
@@ -42,7 +47,9 @@ pub(crate) fn whole(text: &str) -> bool {
     REFERENCES.captures(text).is_some_and(|reference| {
         reference.get(0).is_some_and(|m| m.as_str() == text)
             && type_noun(&reference).is_none()
-            && ["ordinal", "number", "index", "hash", "single"].into_iter().all(|name| reference.name(name).is_none())
+            && ["ordinal", "number", "index", "hash", "edge", "assert_count", "single"]
+                .into_iter()
+                .all(|name| reference.name(name).is_none())
     })
 }
 

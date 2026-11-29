@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::Url;
 
 /// What the window says about a selection it couldn't take in full.
-pub const LABEL: &str = "your Finder selection";
+pub use crate::scope::FINDER_SELECTION_LABEL as LABEL;
 
 /// Launch Services can deliver URLs before Tauri's Ready event. While the
 /// buffer is present, accumulate file URLs for Ready to drain together.

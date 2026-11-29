@@ -401,8 +401,16 @@ fn finder_references_keep_type_and_position_across_folders() {
     }
     let Planned::Direct { action, .. } = plan("reveal the first one") else { panic!("expected a Finder action") };
     assert_eq!(action, Action::OpenInFinder { path: photo, reveal: true });
+    let Planned::Steps { actions, .. } = plan("trash the first PDF") else { panic!("expected a Trash preview") };
+    assert_eq!(actions, [Action::Trash { path: ticket }]);
+    assert!(crate::scope::prepare("trash this screenshot", Some(&snapshot)).is_err());
     assert!(crate::scope::prepare("delete what I picked permanently", Some(&snapshot)).is_err());
     assert!(crate::scope::prepare("rename this to completed", Some(&snapshot)).is_err());
+    let literal = roots.downloads().join("what I picked");
+    fs::write(&literal, b"literal filename").unwrap();
+    assert!(crate::scope::prepare("trash what I picked", None).is_err());
+    let actions = action_plan(&fixture, r#"trash "what I picked""#, ENTRY_LIMIT);
+    assert_eq!(actions, [Action::Trash { path: literal }]);
 }
 
 #[test]
@@ -478,6 +486,39 @@ fn finder_duplicate_size_and_number_use_the_selected_files_in_finder_order() {
         actions,
         [Action::Rename { path: zeta, new_name: "scan-01.txt".into() }, Action::Rename { path: alpha, new_name: "scan-02.txt".into() }]
     );
+}
+
+#[test]
+fn finder_ranges_never_reach_unselected_files_or_broaden_a_counted_trash() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let zeta = roots.downloads().join("zeta.txt");
+    let alpha = roots.downloads().join("alpha.txt");
+    let tail = roots.home.join("Pictures/tail.txt");
+    for path in [&zeta, &alpha, &tail, &roots.downloads().join("unselected.txt")] {
+        fs::write(path, b"fixture").unwrap();
+    }
+    let snapshot =
+        crate::scope::Snapshot::capture(vec![zeta.clone(), alpha.clone(), tail.clone()], crate::finder_selection::LABEL.into()).unwrap();
+    let (intent, scoped) = crate::scope::prepare("copy the last two to Desktop", Some(&snapshot)).unwrap();
+    assert!(scoped);
+    let history = History::load(roots.home.join("history.json"));
+    let choices = HashMap::new();
+    assert!(matches!(Planner::new(roots, &choices).plan(&intent, &history), Err(Stop::Problem(_))));
+    let Planned::Steps { actions, .. } = Planner::new(roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap()
+    else {
+        panic!("expected a copy preview");
+    };
+    assert_eq!(
+        actions,
+        [
+            Action::Copy { from: alpha, to: roots.desktop().join("alpha.txt") },
+            Action::Copy { from: tail, to: roots.desktop().join("tail.txt") }
+        ]
+    );
+    for text in ["copy the last four to Desktop", "remove these two"] {
+        assert!(matches!(crate::scope::prepare(text, Some(&snapshot)), Err(crate::scope::PrepareError::Problem(_))));
+    }
 }
 
 #[test]

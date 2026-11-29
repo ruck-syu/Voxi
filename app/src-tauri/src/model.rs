@@ -67,6 +67,10 @@ pub enum DateField {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filter {
+    /// A range of live rows in the current result snapshot, bound only by the
+    /// deterministic scope resolver. Persisted filters never carry row numbers.
+    #[serde(skip)]
+    pub(crate) result_rows: Option<std::ops::Range<usize>>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub file_type: Option<FileType>,
     /// Lowercase extensions without the dot, e.g. ["heic"].

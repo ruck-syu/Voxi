@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const FINDER_SELECTION_LABEL: &str = "your Finder selection";
+
 #[derive(Clone)]
 struct Entry {
     path: PathBuf,
@@ -139,7 +141,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         return Ok(None);
     }
     let (cleaned, subfolders) = parse::split_subfolders(&normalized);
-    let cleaned = if snapshot.label == crate::finder_selection::LABEL { finder_shorthand(&cleaned).unwrap_or(cleaned) } else { cleaned };
+    let cleaned = if snapshot.label == FINDER_SELECTION_LABEL { finder_shorthand(&cleaned).unwrap_or(cleaned) } else { cleaned };
     let Some(unquoted) = parse::phrase::unquoted_text(&cleaned) else { return Ok(None) };
     for reference in parse::selection::REFERENCES.captures_iter(&unquoted) {
         let matched = reference.get(0).unwrap();
@@ -153,27 +155,51 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         let boundary = matches!(subfolders, parse::Subfolders::Only | parse::Subfolders::NeedsFolder)
             .then(|| subfolder_boundary(snapshot.folder.as_deref()))
             .transpose()?;
-        let (file_type, ext) =
-            parse::selection::type_noun(&reference).and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
+        let type_noun = parse::selection::type_noun(&reference);
+        let (file_type, mut ext) = type_noun.and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
+        if type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("zip") || noun.eq_ignore_ascii_case("zips")) {
+            ext = Some(vec!["zip".into()]);
+        }
         let plain = matched.as_str().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
-        let positional = ["ordinal", "number", "index", "hash"].into_iter().find_map(|key| reference.name(key));
+        let edge = reference.name("edge");
+        let count = reference.name("count").map(|count| count.as_str());
+        let positional = ["ordinal", "number", "index", "hash"]
+            .into_iter()
+            .find_map(|key| reference.name(key))
+            .or_else(|| edge.filter(|_| count == Some("1")));
         let single = reference.name("single").is_some()
             || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files
             || matches!(intent, Intent::Rename { .. } | Intent::Reveal { .. });
+        if let Some(count) = reference.name("assert_count")
+            && count.as_str().parse::<usize>() != Ok(snapshot.summary().count)
+        {
+            return Err("The Finder selection has a different number of files. Update it or name the files you want to use.".into());
+        }
+        let result_rows = edge
+            .zip(count)
+            .filter(|(_, count)| *count != "1")
+            .map(|(edge, count)| snapshot.result_rows(edge.as_str().eq_ignore_ascii_case("last"), count))
+            .transpose()?;
+        if single && result_rows.is_some() {
+            return Err("Name one file or give its position in the displayed list.".into());
+        }
+        let filter = Filter {
+            result_rows,
+            file_type: Some(file_type),
+            ext,
+            include_subfolders: subfolders != parse::Subfolders::None,
+            only_subfolders,
+            ..Default::default()
+        };
         let source = if let Some(word) = positional {
-            let entry = snapshot.position(word.as_str())?;
+            let entry = snapshot.position(word.as_str(), type_noun.map(|_| &filter))?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
             Source::item(&entry.path.to_string_lossy())
         } else if single {
-            let mut entries = snapshot.entries.iter().filter(|entry| {
-                if entry.removed {
-                    return false;
-                }
-                let extension = entry.path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-                file_type.accepts_ext(&extension) && ext.as_ref().is_none_or(|ext| ext.contains(&extension))
-            });
+            let mut entries =
+                snapshot.entries.iter().filter(|entry| !entry.removed && crate::plan::matches_file_type(&entry.path, &filter));
             let entry = entries
                 .next()
                 .filter(|_| entries.next().is_none())
@@ -183,16 +209,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             }
             Source::item(&entry.path.to_string_lossy())
         } else {
-            Source::Set {
-                folder: None,
-                filter: Filter {
-                    file_type: Some(file_type),
-                    ext,
-                    include_subfolders: subfolders != parse::Subfolders::None,
-                    only_subfolders,
-                    ..Default::default()
-                },
-            }
+            Source::Set { folder: None, filter }
         };
         match (&mut intent, source) {
             (Intent::Reveal { target }, Source::Item { name, .. }) => *target = name,
@@ -222,7 +239,17 @@ fn finder_shorthand(text: &str) -> Option<String> {
 }
 
 impl Snapshot {
-    fn position(&self, word: &str) -> Result<&Entry, String> {
+    fn result_rows(&self, last: bool, count: &str) -> Result<std::ops::Range<usize>, String> {
+        let visible = self.entries.iter().take(200).filter(|entry| !entry.removed).count();
+        let count = count
+            .parse::<usize>()
+            .ok()
+            .filter(|count| *count > 0 && *count <= visible)
+            .ok_or("That range isn't in the displayed results. Choose fewer files or run another list command.")?;
+        Ok(if last { visible - count..visible } else { 0..count })
+    }
+
+    fn position(&self, word: &str, filter: Option<&Filter>) -> Result<&Entry, String> {
         const ORDINALS: &[&str] = &[
             "first",
             "second",
@@ -241,7 +268,11 @@ impl Snapshot {
             "fifteenth",
         ];
         let word = word.to_ascii_lowercase();
-        let entries = self.entries.iter().take(200);
+        let mut entries = self
+            .entries
+            .iter()
+            .take(200)
+            .filter(|entry| filter.is_none_or(|filter| !entry.removed && crate::plan::matches_file_type(&entry.path, filter)));
         let index = || {
             ORDINALS
                 .iter()
@@ -251,7 +282,7 @@ impl Snapshot {
         let entry = if word == "last" {
             entries.rev().find(|entry| !entry.removed)
         } else {
-            index().and_then(|index| entries.clone().nth(index)).filter(|entry| !entry.removed)
+            index().and_then(|index| entries.nth(index)).filter(|entry| !entry.removed)
         };
         entry.ok_or_else(|| "That position isn't in the displayed results. Name a listed file or run another list command.".into())
     }

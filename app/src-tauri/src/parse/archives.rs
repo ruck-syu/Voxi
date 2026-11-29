@@ -13,8 +13,20 @@ static OUTPUT_LABEL: LazyLock<Regex> =
 static NO_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:(?:an?|one|1|a\s+single|single)\s+)?(?:zip|archive|zip\s+file|zipped\s+file|compressed\s+file)$").unwrap()
 });
+/// Target phrase naming an archive rather than a PDF merge output.
+/// Bare "Archive" without an article stays eligible for PDF merges into a folder.
+static ZIP_TARGET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:(?:(?:an?|one|1|a\s+single|single)\s+)?zip(?:\s+(?:archive|file))?|(?:an?|one|1|a\s+single|single)\s+archive)(?:\s+(?:called|named)\s+.+)?$",
+    )
+    .unwrap()
+});
 /// "into one out.zip" -> "out.zip"
 static COUNT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:an?\s+single|single|one|1)\s+(\S+\.[a-z0-9]{1,5})$").unwrap());
+
+pub(super) fn is_zip_target(text: &str) -> bool {
+    ZIP_TARGET.is_match(text.trim())
+}
 
 fn output(raw: &str) -> Option<String> {
     let s = OUTPUT_LABEL.replace(raw.trim(), "");
@@ -29,6 +41,16 @@ pub fn patterns() -> Vec<Pattern> {
         pat("unzip", r"^(?:unzip|decompress|expand|extract|unpack)\s+(.+?\.zip)(?:\s+(?:into|to|in)\s+(.+))?$", |c| {
             Some(Intent::Unzip { src: src(c, 1)?, destination: cap(c, 2).and_then(|s| output(&s)) })
         }),
+        pat(
+            "make_zip",
+            r#"^(?:(?:make|create|build|generate)\s+(?:an?\s+)?|create\s+1\s+)(?:single\s+)?(?:zip(?:\s+(?:archive|file))?|archive)\s+(?:from|of|out\s+of|with|using)\s+(.+?)(?:\s+(?:(?:into|as)\s+(.+)|(?:called|named)\s+((?:"[^"]+\.zip"|'[^']+\.zip'|\S+\.zip))))?$"#,
+            |c| Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).or_else(|| cap(c, 3)).and_then(|s| output(&s)) }),
+        ),
+        pat(
+            "turn_into_zip",
+            r"^(?:turn|convert|combine|pack|bundle)\s+(.+?)\s+(?:into|to)\s+(?:(?:an?|one|1|a\s+single|single)\s+)?(?:zip(?:\s+(?:archive|file))?|archive)(?:\s+(?:called|named)\s+(.+))?$",
+            |c| Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).and_then(|s| output(&s)) }),
+        ),
         pat("zip", r"^(?:zip(?:\s+up)?|compress|archive)\s+(.+?)(?:\s+(?:into|to|as)\s+(.+))?$", |c| {
             Some(Intent::Zip { src: src(c, 1)?, output: cap(c, 2).and_then(|s| output(&s)) })
         }),

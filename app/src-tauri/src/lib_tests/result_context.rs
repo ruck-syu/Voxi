@@ -918,14 +918,28 @@ fn folder_move_zip_chain_confirms_and_undoes_in_dependency_order() {
 }
 
 #[test]
-fn multi_file_zip_chain_refuses_with_an_actionable_message() {
+fn multi_file_zip_chain_archives_together_then_moves_and_undoes() {
     let f = Fixture::new();
-    f.write("Downloads/a.pdf");
-    f.write("Downloads/b.pdf");
+    let a = f.write("Downloads/a.pdf");
+    let b = f.write("Downloads/b.pdf");
     let outcome = f.command("zip all pdfs in Downloads as pdfs.zip and move it to Documents");
-    let Outcome::Problem { message, .. } = outcome else { panic!("{outcome:?}") };
-    assert!(message.contains("put them in one folder"), "{message}");
-    assert!(f.state.pending.lock().unwrap().is_none());
+    let Outcome::Plan { id, .. } = outcome else { panic!("{outcome:?}") };
+    let actions = f.actions();
+    assert!(
+        matches!(actions.as_slice(), [Action::ZipMany { paths, output }, Action::Move { from, .. }]
+            if paths.len() == 2 && output == from && output.ends_with("Downloads/pdfs.zip")),
+        "{actions:?}"
+    );
+    let result = confirm_input(&f.state, id).unwrap();
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert!(f.home.join("Documents/pdfs.zip").exists());
+    assert!(!f.home.join("Downloads/pdfs.zip").exists());
+    assert!(a.exists() && b.exists());
+    let Outcome::Plan { id, is_undo: true, .. } = f.command("undo last") else { panic!() };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(!f.home.join("Documents/pdfs.zip").exists());
+    assert!(!f.home.join("Downloads/pdfs.zip").exists());
+    assert!(a.exists() && b.exists());
 }
 
 #[test]

@@ -882,7 +882,9 @@ impl Job {
                     push_input(path, &produced);
                     produced.push((crate::fsx::canonical(destination), true));
                 }
-                Action::ImagesToPdf { paths: inputs, output } | Action::MergePdf { paths: inputs, output } => {
+                Action::ImagesToPdf { paths: inputs, output }
+                | Action::MergePdf { paths: inputs, output }
+                | Action::ZipMany { paths: inputs, output } => {
                     for input in inputs {
                         push_input(input, &produced);
                     }

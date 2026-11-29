@@ -414,7 +414,7 @@ fn action_kind(action: &Action) -> &'static str {
         Action::MergePdf { .. } => "merge_pdf",
         Action::SplitPdf { .. } => "split_pdf",
         Action::ExtractPages { .. } => "extract_pages",
-        Action::Zip { .. } => "zip",
+        Action::Zip { .. } | Action::ZipMany { .. } => "zip",
         Action::Unzip { .. } => "unzip",
         Action::OpenInFinder { .. } => "open_in_finder",
         Action::RemoveEmptyFolder { .. } => "remove_folder",
@@ -443,6 +443,7 @@ fn describe(a: &Action, roots: &Roots) -> (String, String, String) {
         Action::SplitPdf { path, output_dir } => (name(path), format!("→ {}/ (one PDF per page)", name(output_dir))),
         Action::ExtractPages { path, from, to, output } => (name(path), format!("pages {from}–{to} → {}", name(output))),
         Action::Zip { path, output } => (name(path), format!("→ {}", name(output))),
+        Action::ZipMany { paths, output } => (many(paths, "items"), format!("→ {}/{}", dir(output), name(output))),
         Action::Unzip { path, destination } => (name(path), format!("→ {}", roots.display(destination))),
         Action::OpenInFinder { path, .. } => (name(path), "open in Finder".into()),
         Action::RemoveEmptyFolder { path } => (name(path), "remove this folder if it's empty".into()),
@@ -463,7 +464,7 @@ fn sources(a: &Action) -> Vec<&PathBuf> {
         | Action::ExtractPages { path, .. }
         | Action::Zip { path, .. }
         | Action::Unzip { path, .. } => vec![path],
-        Action::ImagesToPdf { paths, .. } | Action::MergePdf { paths, .. } => paths.iter().collect(),
+        Action::ImagesToPdf { paths, .. } | Action::MergePdf { paths, .. } | Action::ZipMany { paths, .. } => paths.iter().collect(),
         _ => vec![],
     }
 }

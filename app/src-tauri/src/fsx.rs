@@ -223,6 +223,12 @@ impl Roots {
                 // ditto follows a link supplied as a source argument.
                 return self.check_excluded_descendants(path, Some(path));
             }
+            Action::ZipMany { paths, .. } => {
+                for path in paths {
+                    self.check_excluded_descendants(path, Some(path))?;
+                }
+                return Ok(());
+            }
             Action::ResizeImage { path, backup, .. } => (path, Some(backup)),
             Action::Restore { from, to } => {
                 if fs::symlink_metadata(to).is_ok_and(|meta| meta.is_dir()) {

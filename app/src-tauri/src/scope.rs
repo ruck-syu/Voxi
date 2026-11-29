@@ -136,7 +136,7 @@ pub(crate) fn is_nested_in(path: &Path, folder: &Path) -> bool {
 const MARKER: &str = "__voxi_result_reference__";
 static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)\b(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\s+(?:files?|items?|ones?|1)|(?:file|item|number)\s+\d+|(?:these|those|listed|search|selected)\s+(?:files|items|results|images|photos|pictures|pics|pdfs|videos|documents|docs|screenshots)|them|these|those|results|everything|all|it|file|\d+)\b"
+    r"(?i)\b(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\d+(?:st|nd|rd|th))\s+(?:files?|items?|ones?|1)|(?:file|item|number)\s+\d+|(?:these|those|listed|search|selected|chosen|highlighted)\s+(?:files|items|results|images|photos|pictures|pics|pdfs|videos|documents|docs|screenshots|archives|zips|installers|audio)|them|these|those|results|everything|all|it|file|\d+)\b"
 ).unwrap()
 });
 

@@ -444,6 +444,43 @@ fn finder_action_phrases_keep_outputs_and_scope() {
 }
 
 #[test]
+fn finder_duplicate_size_and_number_use_the_selected_files_in_finder_order() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let alpha = roots.desktop().join("alpha.txt");
+    let zeta = roots.downloads().join("zeta.txt");
+    fs::write(&alpha, b"two").unwrap();
+    fs::write(&zeta, b"first").unwrap();
+    fs::write(roots.downloads().join("zeta copy.txt"), b"existing").unwrap();
+    fs::write(roots.desktop().join("unselected.txt"), b"unselected").unwrap();
+    let scope = crate::scope::Snapshot::capture(vec![zeta.clone(), alpha.clone()], crate::finder_selection::LABEL.into()).unwrap();
+    let history = History::load(roots.home.join("history.json"));
+    let choices = HashMap::new();
+    let plan = |text| {
+        let (intent, scoped) = crate::scope::prepare(text, Some(&scope)).unwrap();
+        assert!(scoped, "{text}");
+        Planner::new(roots, &choices).with_scope(Some(scope.clone())).plan(&intent, &history).unwrap()
+    };
+    let Planned::Steps { actions, .. } = plan("duplicate what I picked") else { panic!("expected duplicate preview") };
+    assert_eq!(
+        actions,
+        [
+            Action::Copy { from: zeta.clone(), to: zeta.with_file_name("zeta copy 2.txt") },
+            Action::Copy { from: alpha.clone(), to: alpha.with_file_name("alpha copy.txt") },
+        ]
+    );
+    let Planned::Info { title, rows, total, .. } = plan("total size of the selection") else { panic!("expected size info") };
+    assert_eq!(title, "8 B in 2 files");
+    assert_eq!(total, 2);
+    assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["zeta.txt", "alpha.txt"]);
+    let Planned::Steps { actions, .. } = plan("rename these files to scan-01, scan-02") else { panic!("expected rename preview") };
+    assert_eq!(
+        actions,
+        [Action::Rename { path: zeta, new_name: "scan-01.txt".into() }, Action::Rename { path: alpha, new_name: "scan-02.txt".into() }]
+    );
+}
+
+#[test]
 fn finder_selected_photos_become_one_zip_named_images() {
     // Issue #29: "create a zip using these photos" with photos selected in Finder.
     let fixture = MessyMac::new();

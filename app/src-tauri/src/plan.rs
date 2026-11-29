@@ -273,6 +273,7 @@ impl<'a> Planner<'a> {
             Intent::Chain { commands } => self.chain(commands, history)?,
             Intent::Move { src, to } => self.transfer(src, to, false)?,
             Intent::Copy { src, to } => self.transfer(src, to, true)?,
+            Intent::Duplicate { src } => self.duplicate(src)?,
             Intent::Rename { src, new_name } => self.rename_one(src, new_name)?,
             Intent::AddPrefix { src, prefix } => {
                 let p = prefix.clone();
@@ -307,6 +308,7 @@ impl<'a> Planner<'a> {
             Intent::List { src } => return self.list(src).map(Step::Finished),
             Intent::Count { src } => return self.count(src).map(Step::Finished),
             Intent::Size { folder } => return self.size(folder).map(Step::Finished),
+            Intent::SizeSelection { src } => return self.size_selection(src).map(Step::Finished),
             Intent::Duplicates { folder } => return self.duplicates(folder).map(Step::Finished),
             Intent::Reveal { target } => {
                 let path = self.resolve_any(target)?;
@@ -1213,9 +1215,35 @@ impl<'a> Planner<'a> {
         Ok(format!("{verb}: {} in {label}", count_label(&paths)))
     }
 
+    fn duplicate(&mut self, src: &Source) -> Result<String, Stop> {
+        if self.scope.is_none() {
+            return problem("Select the files you want to duplicate, or name a destination folder.");
+        }
+        let (paths, label) = self.expand_nonempty(src)?;
+        for from in &paths {
+            self.check(from)?;
+            let parent = from
+                .parent()
+                .filter(|parent| self.roots.is_allowed(parent))
+                .ok_or_else(|| Stop::Problem("Choose files inside an allowed folder.".into()))?;
+            let name = file_name(from);
+            let (stem, extension) = split_name(&name);
+            let name = match extension {
+                Some(ext) => format!("{stem} copy.{ext}"),
+                None => format!("{stem} copy"),
+            };
+            let (to, note) = self.target(parent, &name);
+            self.check(&to)?;
+            self.push(Action::Copy { from: from.clone(), to }, note);
+        }
+        Ok(format!("Duplicate {} in {label}", count_label(&paths)))
+    }
+
     fn number(&mut self, src: &Source, base: &str, width: usize) -> Result<String, Stop> {
         let (mut paths, label) = self.expand_nonempty(src)?;
-        paths.sort_by_key(|p| (created(p), file_name(p)));
+        if self.scope.as_ref().is_none_or(|scope| scope.label != crate::finder_selection::LABEL) {
+            paths.sort_by_key(|p| (created(p), file_name(p)));
+        }
         for (i, p) in paths.iter().enumerate() {
             self.check(p)?;
             if self.roots.is_root(p) {
@@ -1888,7 +1916,7 @@ impl<'a> Planner<'a> {
             },
             summary: format!(
                 "{}{}",
-                Self::search_scope_hint(src),
+                if self.scope.is_some() { "" } else { Self::search_scope_hint(src) },
                 if paths.is_empty() {
                     "Nothing matches.".into()
                 } else {
@@ -1917,6 +1945,23 @@ impl<'a> Planner<'a> {
                 skipped_trees_suffix(&skipped_note)
             ),
             rows: paths.iter().take(20).map(|p| self.file_row(p, reads_modified(src))).collect(),
+            total: paths.len(),
+        })
+    }
+
+    fn size_selection(&mut self, src: &Source) -> Result<Planned, Stop> {
+        let ExpandedSource { paths, .. } = self.expand_source(src, Expansion::ReadOnly)?;
+        let mut bytes = 0;
+        for path in &paths {
+            self.check(path)?;
+            bytes +=
+                fs::metadata(path).map_err(|err| Stop::Problem(format!("Couldn't read the size of {} ({err}).", file_name(path))))?.len();
+        }
+        Ok(Planned::Info {
+            listed: None,
+            title: format!("{} in {}", human_size(bytes), count_label(&paths)),
+            summary: "Combined size of the matching files.".into(),
+            rows: paths.iter().take(20).map(|path| self.file_row(path, false)).collect(),
             total: paths.len(),
         })
     }

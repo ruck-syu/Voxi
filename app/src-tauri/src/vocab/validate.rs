@@ -63,6 +63,8 @@ impl IntentKind {
             Intent::Count { .. } => Self::Count,
             Intent::Duplicates { .. } => Self::Duplicates,
             Intent::Chain { .. }
+            | Intent::Duplicate { .. }
+            | Intent::SizeSelection { .. }
             | Intent::SortSelectionByType
             | Intent::SortSelectionByMonth
             | Intent::Trash { .. }

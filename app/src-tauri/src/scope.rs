@@ -166,7 +166,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
             Source::item(&entry.path.to_string_lossy())
-        } else if single || target_reference {
+        } else if single {
             let mut entries = snapshot.entries.iter().filter(|entry| {
                 if entry.removed {
                     return false;
@@ -194,9 +194,10 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
                 },
             }
         };
-        match (&mut intent, &source) {
-            (Intent::Reveal { target } | Intent::Size { folder: target }, Source::Item { name, .. }) => target.clone_from(name),
-            _ => intent.replace_source(source),
+        match (&mut intent, source) {
+            (Intent::Reveal { target }, Source::Item { name, .. }) => *target = name,
+            (Intent::Size { .. }, src) => intent = Intent::SizeSelection { src },
+            (_, src) => intent.replace_source(src),
         }
         return Ok(Some(intent));
     }
@@ -210,6 +211,7 @@ fn finder_shorthand(text: &str) -> Option<String> {
     let command = match words {
         "pdf" => "make a PDF from these",
         "zip" | "compress" => "zip these",
+        "duplicate" => "duplicate these",
         "unzip" | "extract" | "unpack" => "unzip these",
         "info" | "file info" | "get info" => "info on these",
         "size" => "size of these",

@@ -197,7 +197,6 @@
       "resize these to 2px",
       "Scale the selected photos down to 2 pixels.",
       "shrink this image to 2px wide",
-      "make it 2 pixels wide",
       "make these photos 2px wide",
       "can you resize what I picked to 2 px across",
       "re size the selected images to 2px",
@@ -492,7 +491,7 @@
       "show info for the selection",
       "could you get details on it?"
     ],
-    "expect": {"info":"1 file","rows":["zeta.txt"],"total":1}
+    "expect": {"info":"zeta.txt in ","rows":["zeta.txt"],"total":1}
   },
   {
     "name": "measure-selection",
@@ -510,7 +509,7 @@
       "how much storage are those files using",
       "size"
     ],
-    "expect": {"info":"55 B","rows":["trip notes.txt","ticket.pdf"],"total":2}
+    "expect": {"info":"54 B","rows":["trip notes.txt","ticket.pdf"],"total":2}
   },
   {
     "name": "pdf-needs-images",
@@ -528,7 +527,15 @@
       "make these into a single PDF",
       "save selection as pdf"
     ],
-    "expect": {"problem":"No files match"}
+    "expect": {"problem":"match in the previous results."}
+  },
+  {
+    "name": "singular-resize-refuses-multiple-selection",
+    "cause": "refusals",
+    "files": ["Pictures/shores.png","Pictures/receipt.pdf","Pictures/unselected.png"],
+    "selected": ["Pictures/shores.png","Pictures/receipt.pdf"],
+    "command": "make it 2 pixels wide",
+    "expect": {"problem":"Name a file or its position"}
   },
   {
     "name": "no-positional-hit",

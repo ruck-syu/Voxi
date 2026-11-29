@@ -242,6 +242,9 @@ pub enum Intent {
         src: Source,
         to: Destination,
     },
+    Duplicate {
+        src: Source,
+    },
     Rename {
         src: Source,
         new_name: String,
@@ -326,6 +329,9 @@ pub enum Intent {
     Size {
         folder: String,
     },
+    SizeSelection {
+        src: Source,
+    },
     Count {
         src: Source,
     },
@@ -344,6 +350,8 @@ impl Intent {
         match self {
             Self::Move { src, .. }
             | Self::Copy { src, .. }
+            | Self::Duplicate { src }
+            | Self::SizeSelection { src }
             | Self::Rename { src, .. }
             | Self::AddPrefix { src, .. }
             | Self::AddDatePrefix { src }
@@ -368,6 +376,8 @@ impl Intent {
         match self {
             Self::Move { src, .. }
             | Self::Copy { src, .. }
+            | Self::Duplicate { src }
+            | Self::SizeSelection { src }
             | Self::Rename { src, .. }
             | Self::AddPrefix { src, .. }
             | Self::AddDatePrefix { src }

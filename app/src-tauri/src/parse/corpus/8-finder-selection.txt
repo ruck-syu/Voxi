@@ -26,3 +26,7 @@ get info on notes.txt => {"intent":"list","src":{"kind":"item","name":"notes.txt
 find notes.txt in Finder => {"intent":"reveal","target":"notes.txt"}
 could you put these into folders by month? => {"intent":"sort_selection_by_month"}
 put the contents of archive.zip in Documents => {"intent":"unzip","src":{"kind":"item","name":"archive.zip"},"destination":"Documents"}
+duplicate report.pdf => {"intent":"duplicate","src":{"kind":"item","name":"report.pdf"}}
+make copies of PNGs in Downloads => !
+copy report.pdf here => {"intent":"duplicate","src":{"kind":"item","name":"report.pdf"}}
+how much storage are Documents using => {"intent":"size","folder":"Documents"}

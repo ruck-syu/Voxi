@@ -1,8 +1,9 @@
 //! Move and copy.
 
 use super::{
-    Pattern, RefusalReason, cap, checked_pat,
+    Pattern, RefusalReason, cap, checked_pat, pat,
     phrase::{folder_target, parse_source, split_arguments, split_destination_filter},
+    src,
 };
 use crate::model::{Destination, Intent, Source};
 
@@ -76,5 +77,13 @@ pub fn patterns() -> Vec<Pattern> {
             })?;
             transfer(source, target, false)
         }),
+        pat("duplicate_in_place", r"^(?:duplicate|dup|make\s+(?:(?:a|one|1)\s+)?cop(?:y|ies)\s+of)\s+(.+)$", |c| {
+            let text = cap(c, 1)?;
+            if split_arguments(&text, &["to", "into", "in", "on", "under", "onto"]).is_some() {
+                return None;
+            }
+            Some(Intent::Duplicate { src: src(c, 1)? })
+        }),
+        pat("copy_here", r"^copy\s+(.+?)\s+here$", |c| Some(Intent::Duplicate { src: src(c, 1)? })),
     ]
 }

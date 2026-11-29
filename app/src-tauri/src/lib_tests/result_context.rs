@@ -2217,6 +2217,21 @@ fn finder_selection_sort_previews_moves_and_undo_restores_the_layout() {
 }
 
 #[test]
+fn finder_selection_never_invokes_the_local_model_on_a_rule_miss() {
+    let fixture = Fixture::new();
+    let selected = fixture.write("Downloads/draft.pdf");
+    fixture.write("Downloads/unselected.pdf");
+    assert!(take_selection(&fixture.state, vec![selected.clone()]).1.is_none());
+    let command = "Could the selected PDFs be duplicated in Documents?";
+    assert!(matches!(
+        fixture.command_with_model(command, Fallback, unexpected_inference),
+        Outcome::NotUnderstood { text } if text == command
+    ));
+    assert_eq!(fixture.paths(), [selected]);
+    assert!(fixture.state.pending.lock().unwrap().is_none());
+}
+
+#[test]
 fn demo_finder_selection_preview_uses_its_own_notice() {
     let fixture = Fixture::new();
     let first = fixture.write("Downloads/Voxi Demo/first.pdf");

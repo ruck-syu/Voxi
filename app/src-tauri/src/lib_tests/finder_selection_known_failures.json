@@ -1,1 +1,10 @@
-{}
+{
+  "rneme this file to \"team notes\"": {
+    "reason": "The short verb has two edits, outside the conservative typo-correction threshold.",
+    "error_contains": "NotUnderstood"
+  },
+  "make a second copy of each": {
+    "reason": "The scheduler reads bare “each” as an incomplete recurrence and refuses before scope binding.",
+    "error_contains": "I couldn't understand the time"
+  }
+}

@@ -13,10 +13,17 @@
       "okay zip what I picked",
       "make an archive out of these files",
       "put these together into a zip",
-      "zip the lot",
-      "zip all of them"
+      "zip the lot"
     ],
     "expect": {"plan":[["zip","2 items","archive.zip"]],"add":{"Downloads/Trip/archive.zip":{"zip_entries":["trip notes.txt","ticket.pdf"]}}}
+  },
+  {
+    "name": "zip-entire-twelve-file-selection",
+    "cause": "archives",
+    "files": ["Downloads/Launch/agenda.txt","Downloads/Launch/brief.pdf","Downloads/Launch/budget.csv","Downloads/Launch/cover.png","Downloads/Launch/draft.md","Downloads/Launch/guest list.txt","Downloads/Launch/itinerary.pdf","Downloads/Launch/map.png","Downloads/Launch/notes.txt","Downloads/Launch/receipt.pdf","Downloads/Launch/schedule.csv","Downloads/Launch/signage.png","Downloads/Launch/unselected.pdf"],
+    "selected": ["Downloads/Launch/agenda.txt","Downloads/Launch/brief.pdf","Downloads/Launch/budget.csv","Downloads/Launch/cover.png","Downloads/Launch/draft.md","Downloads/Launch/guest list.txt","Downloads/Launch/itinerary.pdf","Downloads/Launch/map.png","Downloads/Launch/notes.txt","Downloads/Launch/receipt.pdf","Downloads/Launch/schedule.csv","Downloads/Launch/signage.png"],
+    "command": "zip all of them",
+    "expect": {"plan":[["zip","12 items","archive.zip"]],"add":{"Downloads/Launch/archive.zip":{"zip_entries":["agenda.txt","brief.pdf","budget.csv","cover.png","draft.md","guest list.txt","itinerary.pdf","map.png","notes.txt","receipt.pdf","schedule.csv","signage.png"]}}}
   },
   {
     "name": "named-archive-across-folders",

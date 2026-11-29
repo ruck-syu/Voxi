@@ -611,7 +611,7 @@ function LocalModelGroup({ settings, persist, beginModelOperation }: LocalModelP
 
   return <Group title="Local model">
     <Row icon="shield" label="Use local model fallback" htmlFor="local-model" description={
-      <span id="local-model-description">Built-in rules and vocabulary packs always run first. The local model privately handles phrasings they miss on this Mac. You’ll preview changes before they run.</span>
+      <span id="local-model-description">Privately handles phrasings built-in rules miss on your Mac.</span>
     }>
       <input
         id="local-model"

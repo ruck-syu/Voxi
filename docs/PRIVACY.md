@@ -2,8 +2,9 @@
 
 ## Local-only operation
 
-Voxi's parser is rule-based and runs locally on your Mac. There is no telemetry,
-and nothing is uploaded.
+Voxi's parser is rule-based and runs locally on your Mac. There is no telemetry.
+The only uploads are reports and command requests you review and choose to send
+(see below).
 
 ## Dictation permissions
 
@@ -26,9 +27,11 @@ Voxi learns from you without sending anything anywhere:
   say the original. Taught phrases appear under Settings → Shortcuts.
 - **Folder nicknames.** When a name matches several folders and you pick one,
   Voxi offers to remember that choice.
-- **Wrong-result reports.** Mark a result as wrong and Voxi saves a readable
-  JSON line on this Mac, with search counts (no file names). Show or clear them
-  from Settings.
+- **Wrong-result reports.** "Wrong result?" opens the exact report that would
+  be posted publicly as a GitHub issue: the command and note you can edit, the
+  outcome, action counts and Voxi version. Nothing is sent until you press Send.
+  If sending fails, you can save it on this Mac instead as a readable JSON line
+  with search counts (no file names). Show or clear saved reports from Settings.
 
 ## Private operational diagnostics
 

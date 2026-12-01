@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import textCases from "../../.github/scripts/fixtures/wrong-result-text.mjs";
-import { sanitizeWrongReport } from "../src/wrong-report.ts";
+import { maxCommand, maxNote, reportFields, sanitizeWrongReport } from "../src/wrong-report.ts";
 
 const { version: appVersion } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const sanitize = (command, outcome, note) => sanitizeWrongReport(command, outcome, note, appVersion);
@@ -90,4 +92,133 @@ test("the public copy describes what to remove from each field", () => {
   assert.equal(sanitize("move PDFs", outcome, "Note: leave copies").error, "Remove the unsupported character “:” from the note.");
   assert.equal(sanitize("sort PDFs\nmove them", outcome, "").error, "Remove line breaks from the command.");
   assert.equal(sanitize("move PDFs", outcome, "a\tb").error, "Remove tabs from the note.");
+});
+
+const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+const { outputText: reportFlow } = ts.transpileModule([
+  app.slice(app.indexOf("type FeedbackMode"), app.indexOf("function CommandRequestRow")),
+  app.slice(app.indexOf("function reportOutcome"), app.indexOf("/** One offer to learn")),
+].join("\n"), { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ESNext } });
+
+function reportRow(api) {
+  const phase = {
+    k: "outcome",
+    outcome: { status: "info", title: "PDFs", summary: "Found a PDF", total: 1, rows: [{ name: "private.pdf" }] },
+    searchStats: { visited: 12 },
+  };
+  const props = { command: "find private.pdf", phase, reviewing: false, beginOperation: () => () => {},
+    onReviewing: (reviewing) => { props.reviewing = reviewing; } };
+  // Execute the real handlers with state retained across renders and mocked Tauri calls.
+  const hooks = new Map();
+  const frames = [];
+  let slots;
+  let index;
+  let focused;
+  const slot = (initial) => {
+    index += 1;
+    return slots[index] ??= { current: initial };
+  };
+  const { ReportRow } = runInNewContext(`${reportFlow}\n({ ReportRow })`, {
+    React: { createElement: (type, attrs, ...children) => ({ type, attrs, children }) },
+    useState: (initial) => {
+      const state = slot(initial);
+      return [state.current, (next) => { state.current = typeof next === "function" ? next(state.current) : next; }];
+    },
+    useRef: slot,
+    useEffect: (effect) => slot(effect()),
+    useLayoutEffect: () => {},
+    useCallback: (callback) => callback,
+    window: { addEventListener() {}, removeEventListener() {} },
+    requestAnimationFrame: (callback) => frames.push(callback),
+    errorMessage: String,
+    maxCommand, maxNote, reportFields, sanitizeWrongReport, appVersion, api,
+  });
+  return () => {
+    const nodes = [];
+    const visit = (node) => {
+      if (!node?.type) return;
+      if (typeof node.type === "function") {
+        if (!hooks.has(node.type)) hooks.set(node.type, []);
+        slots = hooks.get(node.type);
+        index = 0;
+        visit(node.type(node.attrs));
+        return;
+      }
+      nodes.push(node);
+      if (node.attrs?.ref) node.attrs.ref.current = { focus: () => { focused = node.attrs.id ?? node.attrs.role; } };
+      node.children.forEach(visit);
+    };
+    visit({ type: ReportRow, attrs: props });
+    frames.splice(0).forEach((callback) => callback());
+    return {
+      button: (label) => nodes.find((n) => n.type === "button" && n.children.includes(label))?.attrs,
+      field: (name) => nodes.find((n) => n.attrs?.name === name)?.attrs,
+      submit: () => nodes.find((n) => n.type === "form").attrs.onSubmit({ preventDefault() {} }),
+      status: nodes.find((n) => n.attrs?.role === "status")?.children[0],
+      alert: nodes.find((n) => n.attrs?.role === "alert")?.children.at(-1),
+      focused,
+    };
+  };
+}
+
+const settle = () => new Promise(setImmediate);
+
+test("Wrong result opens the public review and sends only after the normalized copy is confirmed", async () => {
+  const calls = { sent: [], saved: [] };
+  const render = reportRow({
+    sendWrongResult: async (report) => { calls.sent.push(report); return { status: "sent" }; },
+    reportWrong: async (...args) => { calls.saved.push(args); },
+  });
+  render().button("Wrong result?").onClick();
+  const review = render();
+  assert.equal(review.field("command").value, "find private.pdf");
+  assert.equal(review.field("note").value, "");
+  assert.equal(review.button("Save on this Mac instead"), undefined);
+  review.submit();
+  assert.equal(render().field("command")["aria-invalid"], true);
+  render().field("command").onChange({ target: { value: "find PDFs" } });
+  render().field("note").onChange({ target: { value: " Check subfolders " } });
+  render().submit();
+  assert.deepEqual(calls, { sent: [], saved: [] });
+  assert.equal(render().focused, "wrong-report-note");
+  assert.equal(render().field("note").value, "Check subfolders");
+  const confirmed = render();
+  confirmed.submit();
+  confirmed.submit();
+  await settle();
+  assert.deepEqual(calls.sent, [{ command: "find PDFs", outcome: "info", actions: [], note: "Check subfolders", appVersion }]);
+  assert.deepEqual(calls.saved, []);
+  assert.equal(render().status, "Report sent. Thanks!");
+});
+
+test("a failed public send offers an explicit, retryable local save with the original result and note", async () => {
+  const saved = [];
+  const render = reportRow({
+    sendWrongResult: async () => ({ status: "failed", message: "Offline" }),
+    reportWrong: async (...args) => {
+      saved.push(JSON.parse(JSON.stringify(args)));
+      if (saved.length === 1) throw "Couldn't save";
+    },
+  });
+  render().button("Wrong result?").onClick();
+  const review = render();
+  review.field("command").onChange({ target: { value: "find PDFs" } });
+  review.field("note").onChange({ target: { value: "Check subfolders" } });
+  render().submit();
+  await settle();
+  assert.equal(render().alert, "Offline");
+  assert.deepEqual(saved, []);
+  const fallback = render().button("Save on this Mac instead");
+  assert.equal(fallback.type, "button");
+  fallback.onClick();
+  await settle();
+  assert.equal(render().alert, "Couldn't save");
+  assert.equal(render().field("note").value, "Check subfolders");
+  render().button("Save on this Mac instead").onClick();
+  await settle();
+  assert.deepEqual(saved[1], [
+    "find private.pdf", { status: "info", title: "PDFs", summary: "Found a PDF", total: 1, rows: ["private.pdf"] },
+    "Check subfolders", { visited: 12 },
+  ]);
+  assert.equal(render().status, "Saved on this Mac.");
 });

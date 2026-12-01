@@ -104,8 +104,9 @@ What changed (`src/parse/rewrite.rs`, plus quantifiers in `phrase.rs`):
 
 ## Feedback loop
 
-Reports from the app's "Wrong result?" link are saved to `reports.jsonl` in the
-app's data folder; Settings → Learning shows them in Finder.
+The app's "Wrong result?" link opens a review before posting publicly on GitHub.
+If sending fails, "Save on this Mac instead" writes to `reports.jsonl` in the
+app's data folder. Settings → General → Privacy shows local reports in Finder.
 `node scripts/feedback-to-corpus.mjs <reports.jsonl>` turns them into
 `eval/inbox/reports-<date>.txt` with `=> ?` placeholders, which a person
 fills in before the lines move into `eval/` or the corpus.

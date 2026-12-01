@@ -1066,7 +1066,6 @@ fieldset.tab-panel {
 
 .learn { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 2px 22px 8px; color: var(--muted); font-size: 12.5px; }
 .learn .warn { color: var(--margin); }
-.learn.writing .path { height: 28px; font-size: 13px; }
 .learn.offer { justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--rule); margin: 4px 22px 0; padding-left: 0; padding-right: 0; color: var(--ink); }
 .learn.offer strong { font-weight: 600; }
 .learn-buttons { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
@@ -1076,8 +1075,8 @@ fieldset.tab-panel {
 .command-request .path { height: auto; padding: 6px 10px; resize: vertical; }
 .command-request :is([role="status"], [role="alert"]):empty { margin-top: -6px; }
 
-.report-saved [role="status"]:empty { position: absolute; }
 .wrong-result-review { padding-block: 16px; color: var(--ink); }
+.wrong-result-review .learn-buttons { flex-wrap: wrap; }
 .wrong-result-review h2 { margin: 0; font-size: 16px; }
 .wrong-result-review .path { max-height: 100px; }
 .wrong-result-review dl {

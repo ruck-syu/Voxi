@@ -798,20 +798,22 @@ function CommandView({
       </div>
       {reportable(phase) && (
         <ReportRow key={`report-${requestId.current}-${phaseKey(phase)}`} command={lastCommand.current} phase={phase}
-          onDone={focusInput} reviewing={reviewingReport} onReviewing={setReviewingReport} beginOperation={beginOperation} />
+          reviewing={reviewingReport} onReviewing={setReviewingReport} beginOperation={beginOperation} />
       )}
       {!reviewingReport && <Footer phase={phase} asking={!!asking} onSettings={onSettings} />}
     </>
   );
 }
 
+type FeedbackMode = "editing" | "sending" | "saving" | "sent" | "saved";
+
 /** One explicit submission, with the window held open until it settles. */
 function useFeedbackSend(beginOperation: () => () => void, failedMessage: string) {
-  const [mode, setMode] = useState<"editing" | "sending" | "sent">("editing");
+  const [mode, setMode] = useState<FeedbackMode>("editing");
   const [error, setError] = useState("");
   const inFlight = useRef(false);
   const mounted = useRef(false);
-  const sending = mode === "sending";
+  const busy = mode === "sending" || mode === "saving";
 
   useEffect(() => {
     mounted.current = true;
@@ -819,26 +821,31 @@ function useFeedbackSend(beginOperation: () => () => void, failedMessage: string
   }, []);
 
   useEffect(() => {
-    if (!sending) return;
+    if (!busy) return;
     const swallow = (event: KeyboardEvent) => {
       if (event.key === "Escape" || (event.key === "," && event.metaKey)) event.preventDefault();
     };
     window.addEventListener("keydown", swallow, true);
     return () => window.removeEventListener("keydown", swallow, true);
-  }, [sending]);
+  }, [busy]);
 
-  const submit = async (post: () => Promise<CommandRequestResult>, onSent: () => void, onError?: () => void) => {
+  const submit = async (
+    post: () => Promise<CommandRequestResult | { status: "saved" }>,
+    onComplete: () => void,
+    onError: () => void,
+    pending: "sending" | "saving" = "sending",
+  ) => {
     if (mode !== "editing" || inFlight.current) return;
     inFlight.current = true;
     setError("");
-    setMode("sending");
+    setMode(pending);
     const release = beginOperation();
     try {
       const result = await post();
       if (!mounted.current) return;
-      if (result.status === "sent") {
-        setMode("sent");
-        onSent();
+      if (result.status === "sent" || result.status === "saved") {
+        setMode(result.status);
+        onComplete();
         return;
       }
       setError(result.status === "failed" ? result.message : "Too many requests. Try again in a few minutes.");
@@ -850,19 +857,20 @@ function useFeedbackSend(beginOperation: () => () => void, failedMessage: string
     }
     if (!mounted.current) return;
     setMode("editing");
-    onError?.();
+    onError();
   };
 
-  return { mode, sending, error, setError, submit };
+  return { mode, busy, error, setError, submit };
 }
 
-function FeedbackStatus({ mode, sent }: { mode: "editing" | "sending" | "sent"; sent: string }) {
-  return <div role="status">{mode === "sending" ? "Sending…" : mode === "sent" ? sent : ""}</div>;
+function FeedbackStatus({ mode, sent }: { mode: FeedbackMode; sent: string }) {
+  const message = { editing: "", sending: "Sending…", saving: "Saving…", sent, saved: "Saved on this Mac." }[mode];
+  return <div role="status">{message}</div>;
 }
 
 function CommandRequestRow({ original, onCancel, beginOperation }: { original: string; onCancel: () => void; beginOperation: () => () => void }) {
   const [open, setOpen] = useState(false);
-  const { mode, sending, error, setError, submit } = useFeedbackSend(beginOperation, "Couldn't send the request. Try again.");
+  const { mode, busy: sending, error, setError, submit } = useFeedbackSend(beginOperation, "Couldn't send the request. Try again.");
   const [command, setCommand] = useState(original);
   const [note, setNote] = useState("");
   const [commandInvalid, setCommandInvalid] = useState(false);
@@ -973,11 +981,9 @@ function reportOutcome(p: Phase): unknown {
   }
 }
 
-/** Save a local report before offering a review of the public copy. */
-function ReportRow({ command, phase, onDone, reviewing, onReviewing, beginOperation }: {
-  command: string; phase: Phase; onDone: () => void; reviewing: boolean; onReviewing: (reviewing: boolean) => void; beginOperation: () => () => void;
+function ReportRow({ command, phase, reviewing, onReviewing, beginOperation }: {
+  command: string; phase: Phase; reviewing: boolean; onReviewing: (reviewing: boolean) => void; beginOperation: () => () => void;
 }) {
-  const [state, setState] = useState<{ k: "idle" } | { k: "writing"; note: string } | { k: "saving" } | { k: "saved"; count: number; note: string } | { k: "error"; message: string }>({ k: "idle" });
   const delivery = useFeedbackSend(beginOperation, "Couldn't send the report. Try again.");
   const { setError } = delivery;
   // A replaced result unmounts this row and any review it owns.
@@ -987,69 +993,32 @@ function ReportRow({ command, phase, onDone, reviewing, onReviewing, beginOperat
     setError("");
   }, [onReviewing, setError]);
   if (!command) return null;
-  const save = async (note: string) => {
-    if (state.k !== "writing") return;
-    setState({ k: "saving" });
-    try {
-      const searchStats = phase.k === "outcome" || phase.k === "done" ? phase.searchStats : undefined;
-      const r = await api.reportWrong(command, reportOutcome(phase), note, searchStats);
-      setState({ k: "saved", count: r.count, note });
-    } catch (e) {
-      setState({ k: "error", message: errorMessage(e) });
-    }
-    onDone();
-  };
-  if (state.k === "idle") return (
-    <div className="learn">
-      <button className="link" onClick={() => setState({ k: "writing", note: "" })}>Wrong result?</button>
-    </div>
-  );
-  if (state.k === "saved") {
-    const outcome = phase.k === "done" ? { status: "done", actionCounts: phase.actionCounts } :
-      phase.k === "outcome" ? phase.outcome : { status: "problem" };
-    return (
-      <div className={reviewing ? "learn command-request wrong-result-review" : "learn report-saved"}>
-        {reviewing ? (
-          <WrongReportReview command={command} note={state.note} outcome={outcome} close={closeReview} delivery={delivery} />
-        ) : (
-          <>
-            <span role="status">Saved on this Mac. {state.count} {state.count === 1 ? "report" : "reports"} so far.</span>
-            {delivery.mode !== "sent" && <button type="button" className="secondary small" onClick={() => onReviewing(true)}>Review report to send</button>}
-          </>
-        )}
-        <FeedbackStatus mode={delivery.mode} sent="Report sent. Thanks!" />
-      </div>
-    );
-  }
-  if (state.k === "error") return <div className="learn" role="alert"><span className="warn">{state.message}</span></div>;
-  if (state.k === "saving") return <div className="learn" role="status"><span>Saving…</span></div>;
+  const outcome = phase.k === "done" ? { status: "done", actionCounts: phase.actionCounts } :
+    phase.k === "outcome" ? phase.outcome : { status: "problem" };
+  const searchStats = phase.k === "outcome" || phase.k === "done" ? phase.searchStats : undefined;
   return (
-    <div className="learn writing">
-      <input
-        className="path"
-        autoFocus
-        value={state.note}
-        placeholder="What should Voxi have done? (optional)"
-        aria-label="What should Voxi have done?"
-        onChange={(e) => setState({ k: "writing", note: e.target.value })}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); save(state.note); }
-        }}
-      />
-      <button className="secondary small" onClick={() => save(state.note)}>Save report</button>
-      <button className="link" onClick={() => { setState({ k: "idle" }); onDone(); }}>Cancel</button>
+    <div className={reviewing ? "learn command-request wrong-result-review" : "learn"}>
+      {reviewing ? (
+        <WrongReportReview command={command} outcome={outcome} close={closeReview} delivery={delivery}
+          saveLocally={(note) => api.reportWrong(command, reportOutcome(phase), note, searchStats)} />
+      ) : delivery.mode === "editing" ? (
+        <button type="button" className="link" onClick={() => onReviewing(true)}>Wrong result?</button>
+      ) : null}
+      <FeedbackStatus mode={delivery.mode} sent="Report sent. Thanks!" />
     </div>
   );
 }
 
-function WrongReportReview({ command, note, outcome, close, delivery }: {
-  command: string; note: string; outcome: ReportOutcome; close: () => void; delivery: ReturnType<typeof useFeedbackSend>;
+function WrongReportReview({ command, outcome, close, delivery, saveLocally }: {
+  command: string; outcome: ReportOutcome; close: () => void; delivery: ReturnType<typeof useFeedbackSend>;
+  saveLocally: (note: string) => Promise<unknown>;
 }) {
   const [publicCommand, setPublicCommand] = useState(command);
-  const [publicNote, setPublicNote] = useState(note);
+  const [publicNote, setPublicNote] = useState("");
   const [fieldErrors, setFieldErrors] = useState<WrongReportFieldErrors>({});
+  const [sendFailed, setSendFailed] = useState(false);
   const { actions, outcome: status } = reportFields(outcome);
-  const { sending, error, setError, submit } = delivery;
+  const { busy, error, setError, submit } = delivery;
   const commandField = useRef<HTMLTextAreaElement>(null);
   const noteField = useRef<HTMLTextAreaElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
@@ -1058,15 +1027,16 @@ function WrongReportReview({ command, note, outcome, close, delivery }: {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
-      if (!sending && !event.repeat) close();
+      if (!busy && !event.repeat) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close, sending]);
+  }, [close, busy]);
 
+  const focusError = () => requestAnimationFrame(() => errorRef.current?.focus());
   const send = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (sending) return;
+    if (busy) return;
     const report = sanitizeWrongReport(publicCommand, outcome, publicNote, appVersion);
     if ("error" in report) {
       setFieldErrors(report.fields);
@@ -1078,37 +1048,52 @@ function WrongReportReview({ command, note, outcome, close, delivery }: {
     setFieldErrors({});
     setPublicCommand(report.command);
     setPublicNote(report.note);
-    const commandChanged = report.command !== publicCommand.trim();
-    if (commandChanged || report.note !== publicNote.trim()) {
+    const commandChanged = report.command !== publicCommand;
+    if (commandChanged || report.note !== publicNote) {
       setError("The text was normalized. Review the updated fields, then select Send this report again.");
       // Move off the button so a second press can't send the rewrite unseen.
       const changed = commandChanged ? commandField : noteField;
       requestAnimationFrame(() => changed.current?.focus());
       return;
     }
-    void submit(() => api.sendWrongResult(report), close, () => requestAnimationFrame(() => errorRef.current?.focus()));
+    void submit(() => api.sendWrongResult(report), close, () => {
+      setSendFailed(true);
+      focusError();
+    });
+  };
+
+  const save = () => {
+    setFieldErrors({});
+    void submit(async () => {
+      try {
+        await saveLocally(publicNote);
+        return { status: "saved" };
+      } catch (e) {
+        return { status: "failed", message: errorMessage(e) };
+      }
+    }, close, focusError, "saving");
   };
 
   return (
     <form aria-labelledby="wrong-report-title" method="post" noValidate onSubmit={send}>
       <h2 id="wrong-report-title">Review report</h2>
-      <p id="wrong-report-public">The fields below will be posted publicly on GitHub if you send this report. Remove private file, folder, user, and device names from the command and note. Edits apply to the public copy.</p>
+      <p id="wrong-report-public">The fields below will be posted publicly on GitHub if you send this report. Remove private file, folder, user, and device names from the command and note.</p>
       <label htmlFor="wrong-report-command">Command (required, up to {maxCommand} characters)</label>
       <textarea ref={commandField} id="wrong-report-command" name="command" className="path" rows={2} autoFocus aria-required="true"
         autoCorrect="off" autoCapitalize="off" spellCheck={false}
         aria-invalid={!!fieldErrors.command}
         aria-describedby={fieldErrors.command ? "wrong-report-public wrong-report-command-error" : "wrong-report-public"}
-        value={publicCommand} readOnly={sending}
+        value={publicCommand} readOnly={busy}
         onChange={(event) => {
           setPublicCommand(event.target.value);
           setFieldErrors((current) => ({ ...current, command: undefined }));
           setError("");
         }} />
-      <label htmlFor="wrong-report-note">Note (optional, up to {maxNote} characters)</label>
+      <label htmlFor="wrong-report-note">What should Voxi have done? (optional, up to {maxNote} characters)</label>
       <textarea ref={noteField} id="wrong-report-note" name="note" className="path" rows={2}
         aria-invalid={!!fieldErrors.note}
         aria-describedby={fieldErrors.note ? "wrong-report-public wrong-report-note-error" : "wrong-report-public"}
-        value={publicNote} readOnly={sending}
+        value={publicNote} readOnly={busy}
         onChange={(event) => {
           setPublicNote(event.target.value);
           setFieldErrors((current) => ({ ...current, note: undefined }));
@@ -1124,9 +1109,11 @@ function WrongReportReview({ command, note, outcome, close, delivery }: {
         {fieldErrors.note && <div id="wrong-report-note-error">{fieldErrors.note}</div>}
         {error}
       </div>
+      {sendFailed && <p>A report saved on this Mac includes the original command, result details, and your note.</p>}
       <div className="learn-buttons">
-        <button className="primary-button" type="submit" disabled={sending}>Send this report</button>
-        <button className="link" type="button" disabled={sending} onClick={close}>Cancel</button>
+        <button className="primary-button" type="submit" disabled={busy}>Send this report</button>
+        {sendFailed && <button className="secondary small" type="button" disabled={busy} onClick={save}>Save on this Mac instead</button>}
+        <button className="link" type="button" disabled={busy} onClick={close}>Cancel</button>
       </div>
     </form>
   );

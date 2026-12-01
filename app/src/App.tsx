@@ -1063,6 +1063,7 @@ function WrongReportReview({ command, outcome, close, delivery, saveLocally }: {
   };
 
   const save = () => {
+    if (busy) return;
     setFieldErrors({});
     void submit(async () => {
       try {
@@ -1109,10 +1110,10 @@ function WrongReportReview({ command, outcome, close, delivery, saveLocally }: {
         {fieldErrors.note && <div id="wrong-report-note-error">{fieldErrors.note}</div>}
         {error}
       </div>
-      {sendFailed && <p>A report saved on this Mac includes the original command, result details, and your note.</p>}
+      {sendFailed && <p id="wrong-report-local">A report saved on this Mac includes the original command, result details, and your note.</p>}
       <div className="learn-buttons">
         <button className="primary-button" type="submit" disabled={busy}>Send this report</button>
-        {sendFailed && <button className="secondary small" type="button" disabled={busy} onClick={save}>Save on this Mac instead</button>}
+        {sendFailed && <button className="secondary small" type="button" disabled={busy} aria-describedby="wrong-report-local" onClick={save}>Save on this Mac instead</button>}
         <button className="link" type="button" disabled={busy} onClick={close}>Cancel</button>
       </div>
     </form>

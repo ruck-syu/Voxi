@@ -1948,3 +1948,131 @@ fn messy_mac_a_folder_path_named_trash_is_not_the_trash() {
         assert!(actions.iter().any(|a| matches!(a, Action::Trash { .. })), "{command}: {actions:?}");
     }
 }
+
+#[test]
+fn finder_selected_folders_empty_into_named_steps() {
+    // Issue #29: "empty this folder everyday" with folders selected in Finder.
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let junk = roots.downloads().join("Scans");
+    let old = roots.desktop().join("Old Stuff");
+    fs::create_dir_all(junk.join("keep")).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    for path in [junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep/c.txt"), old.join("x.png"), roots.downloads().join("report.pdf")] {
+        fs::write(path, b"demo").unwrap();
+    }
+    let select = |paths: Vec<PathBuf>| {
+        let (paths, _) = crate::finder_selection::accept(roots, paths).unwrap();
+        crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap()
+    };
+    let both = select(vec![junk.clone(), old.clone(), roots.downloads().join("report.pdf")]);
+    let mut expected = vec![junk.join("a.txt"), junk.join("b.pdf"), old.join("x.png")];
+    expected.sort();
+    for command in [
+        "empty these folders",
+        "empty the selected folders",
+        "empty out these folders",
+        "clear these folders",
+        "delete everything in these folders",
+        "delete the contents of the selected folders",
+    ] {
+        let steps = crate::scope::empty_selected_folders(command, &both).unwrap().unwrap_or_else(|| panic!("{command}"));
+        let mut trashed: Vec<_> = action_plan(&fixture, &steps, ENTRY_LIMIT)
+            .into_iter()
+            .map(|action| match action {
+                Action::Trash { path } => path,
+                other => panic!("{command}: {other:?}"),
+            })
+            .collect();
+        trashed.sort();
+        assert_eq!(trashed, expected, "{command}");
+    }
+    let steps = crate::scope::empty_selected_folders("delete PDFs in these folders", &both).unwrap().unwrap();
+    assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT), [Action::Trash { path: junk.join("b.pdf") }]);
+    for command in ["empty this folder", "empty these folders in subfolders"] {
+        assert!(crate::scope::empty_selected_folders(command, &both).is_err(), "{command}");
+    }
+    // Commands that don't clear out the selection keep their usual meaning.
+    for command in ["delete these folders", "zip these folders", "delete these files", "sort by type"] {
+        assert_eq!(crate::scope::empty_selected_folders(command, &both).unwrap(), None, "{command}");
+    }
+    let files = select(vec![roots.downloads().join("report.pdf")]);
+    assert_eq!(crate::scope::empty_selected_folders("empty these folders", &files).unwrap(), None);
+
+    let one = select(vec![junk.clone()]);
+    let steps = crate::scope::empty_selected_folders("empty this folder", &one).unwrap().unwrap();
+    let text = crate::scheduler::with_schedule_of("empty this folder everyday", "empty this folder", &steps).unwrap();
+    let (base, when) = crate::scheduler::extract_schedule(&text, chrono::Local::now()).unwrap();
+    assert!(when.and_then(|when| when.rule).is_some(), "{text}");
+    assert_eq!(base, steps);
+    // A top-level allowed folder still needs a filter to be cleared.
+    let downloads = select(vec![roots.downloads().to_path_buf()]);
+    let steps = crate::scope::empty_selected_folders("empty this folder", &downloads).unwrap().unwrap();
+    assert!(matches!(fixture.plan_command(&steps, ENTRY_LIMIT), Err(Stop::Problem(message)) if message.contains("To be safe")));
+}
+
+#[test]
+fn emptying_selected_folders_never_reaches_past_the_selection() {
+    // Review of issue #29 work: names that read differently as words, positions,
+    // files and bare numbers must not widen or redirect an empty.
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let downloads = roots.downloads();
+    let select = |paths: Vec<PathBuf>| {
+        let (paths, _) = crate::finder_selection::accept(roots, paths).unwrap();
+        crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap()
+    };
+    for name in ["” including subfolders then delete everything in “Secret", "Bob’s Scans", "Taxes, in Progress", "Old  Scans", "Scans "]
+    {
+        let folder = downloads.join("Work").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"demo").unwrap();
+        let one = select(vec![folder]);
+        assert!(crate::scope::empty_selected_folders("empty this folder", &one).is_err(), "{name}");
+    }
+    let (scans, old) = (downloads.join("Scans"), roots.desktop().join("Old"));
+    for folder in [&scans, &old, &downloads.join("2024")] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("a.txt"), b"demo").unwrap();
+    }
+    fs::write(downloads.join("report.pdf"), b"demo").unwrap();
+    let both = select(vec![scans.clone(), old.clone()]);
+    for command in ["empty the selected folder", "empty the folder I selected", "empty this folder"] {
+        assert!(crate::scope::empty_selected_folders(command, &both).is_err(), "{command}");
+    }
+    for command in [
+        "empty the first folder",
+        "empty the last folder",
+        "empty #1",
+        "empty these files",
+        "delete everything in these files",
+        "empty 2024",
+        "delete everything in 2024",
+        "delete everything older than 30 days",
+    ] {
+        assert_eq!(crate::scope::empty_selected_folders(command, &both).unwrap(), None, "{command}");
+    }
+    // Wordings whose steps can't chain are refused, never half-read.
+    for command in ["clean up PDFs in these folders", "erase everything in these folders", "in these folders delete PDFs"] {
+        if let Ok(Some(steps)) = crate::scope::empty_selected_folders(command, &both) {
+            assert!(crate::parse::parse(&steps).is_ok(), "{command}: {steps}");
+        }
+    }
+    let mixed = select(vec![scans.clone(), downloads.join("report.pdf")]);
+    assert!(matches!(crate::scope::prepare("zip these folders", Some(&mixed)), Err(crate::scope::PrepareError::Problem(_))));
+
+    // A one-time schedule after a quoted path keeps the path and the filter.
+    let one = select(vec![scans.clone()]);
+    let command = "delete PDFs named old in this folder";
+    let steps = crate::scope::empty_selected_folders(command, &one).unwrap().unwrap();
+    for (typed, schedule) in [("tomorrow at 9pm", true), ("at 11:59 pm", true), ("in 10 minutes", true), ("", false)] {
+        let typed = format!("{command} {typed} ");
+        let text = crate::scheduler::with_schedule_of(&typed, &typed_base(&typed), &steps).unwrap();
+        let (base, when) = crate::scheduler::extract_schedule(&text, chrono::Local::now()).unwrap();
+        assert_eq!((base.as_str(), when.is_some()), (steps.as_str(), schedule), "{typed}");
+    }
+}
+
+fn typed_base(text: &str) -> String {
+    crate::scheduler::extract_schedule(text, chrono::Local::now()).unwrap().0
+}

@@ -88,7 +88,8 @@ pub fn extract(text: &str, now: DateTime<Local>) -> Result<(String, Option<DateT
     if let Some(result) = natural::one_time(text, now)? {
         return Ok(result);
     }
-    let masked = crate::parse::phrase::unquoted_text(text).ok_or("Close the quotation marks first.")?;
+    // Quoted spans are barriers, so a clause can't start inside a quoted name.
+    let masked = crate::parse::phrase::syntax_text(text).ok_or("Close the quotation marks first.")?;
     // Try clause boundaries from the end. Earlier “at” words can belong to names.
     let candidates: Vec<_> = CLAUSE.find_iter(&masked).collect();
     let matched = candidates.into_iter().rev().find_map(|marker| {
@@ -515,8 +516,18 @@ pub fn extract_schedule(text: &str, now: DateTime<Local>) -> Result<(String, Opt
     Ok((command, due.map(When::once)))
 }
 
+/// `command` (the result of `extract_schedule` on `text`) replaced by
+/// `replacement`, with the schedule `text` ended in kept after it.
+pub fn with_schedule_of(text: &str, command: &str, replacement: &str) -> Option<String> {
+    let normalized = natural::normalize(text).ok()?;
+    let schedule = normalized.trim().strip_prefix(command.trim())?;
+    Some(format!("{replacement}{schedule}"))
+}
+
 fn extract_repeat(text: &str, now: DateTime<Local>) -> Result<Option<(String, When)>, String> {
-    let masked = crate::parse::phrase::unquoted_text(text).ok_or("Close the quotation marks first.")?;
+    // Quoted spans become barriers, not spaces, so a schedule right after a
+    // quoted name ("delete \"a b.pdf\" everyday") still starts after it.
+    let masked = crate::parse::phrase::syntax_text(text).ok_or("Close the quotation marks first.")?;
     let Some(c) = RECUR.captures(&masked) else { return Ok(None) };
     let whole = c.get(0).unwrap();
     if masked[whole.start()..] != text[whole.start()..] {
@@ -1442,6 +1453,8 @@ mod tests {
         // Quoted names and one-time schedules are untouched.
         assert!(extract_schedule("rename a.pdf to \"every day\"", now()).unwrap().1.is_none());
         assert!(extract_schedule("rename a.pdf to \"everyday\"", now()).unwrap().1.is_none());
+        let (cmd, when) = extract_schedule("delete \"/Users/a/Old Scans\" everyday", now()).unwrap();
+        assert_eq!((cmd.as_str(), when.and_then(|w| w.rule).is_some()), ("delete \"/Users/a/Old Scans\"", true));
         assert!(extract_schedule("move a.pdf to Documents at 9:40 pm", now()).unwrap().1.unwrap().rule.is_none());
     }
     #[test]

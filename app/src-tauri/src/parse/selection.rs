@@ -8,7 +8,7 @@ pub(crate) const MARKER: &str = "__voxi_result_reference__";
 pub(crate) static REFERENCES: LazyLock<Regex> = LazyLock::new(|| {
     let ordinal = r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|last|\d+(?:st|nd|rd|th)";
     let names = r"files?|items?|ones?|1|things?|results|(?:file\s*)?names?";
-    let types = r"folder|images?|photos?|pictures?|pics?|pdfs?|videos?|documents?|docs?|screenshots?|archives?|zips?|installers?|audio|jpe?gs?|pngs?|heics?|webps?";
+    let types = r"folders?|images?|photos?|pictures?|pics?|pdfs?|videos?|documents?|docs?|screenshots?|archives?|zips?|installers?|audio|jpe?gs?|pngs?|heics?|webps?";
     let plural_types = r"(?:image|photo|picture|pic|pdf|video|document|doc|screenshot|archive|zip|installer|jpe?g|png|heic|webp)s|audio";
     let picked = r"i\s+(?:picked|selected|chose|highlighted)";
     Regex::new(&format!(

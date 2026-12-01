@@ -2734,3 +2734,48 @@ fn fatal_model_errors_on_a_grammar_miss_stay_problems() {
     assert!(matches!(outcome, Outcome::Problem { message } if message == "The model's schedule didn't match your command."));
     assert!(f.state.pending.lock().unwrap().is_none());
 }
+
+#[test]
+fn finder_selected_folders_are_emptied_into_the_trash_and_can_repeat() {
+    // Issue #29: "empty this folder everyday" with folders selected in Finder.
+    let f = Fixture::new();
+    let scans = f.home.join("Downloads/Scans");
+    let old = f.home.join("Desktop/Old");
+    let emptied = [f.write("Downloads/Scans/a.txt"), f.write("Downloads/Scans/b.pdf"), f.write("Desktop/Old/x.png")];
+    let nested = f.write("Downloads/Scans/keep/c.txt");
+    let selected_file = f.write("Downloads/report.pdf");
+    take_selection(&f.state, vec![scans.clone(), old.clone(), selected_file.clone()]);
+    let Outcome::Plan { id, total, .. } = f.command("empty these folders") else { panic!("expected an empty preview") };
+    assert_eq!(total, 3);
+    assert!(emptied.iter().all(|path| path.exists()));
+    let done = confirm_input(&f.state, id).unwrap();
+    assert!(done.error.is_none() && done.undoable, "{done:?}");
+    assert!(emptied.iter().all(|path| !path.exists()));
+    assert!(scans.is_dir() && old.is_dir() && nested.exists() && selected_file.exists());
+    let Outcome::Plan { id, is_undo: true, .. } = f.command("undo") else { panic!("expected an undo preview") };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(emptied.iter().all(|path| path.exists()));
+
+    // One selected folder, emptied now and again on every run.
+    take_selection(&f.state, vec![scans.clone()]);
+    let outcome = f.command("empty this folder everyday");
+    let Outcome::Plan { id, repeats: Some(_), .. } = outcome else { panic!("{outcome:?}") };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(!emptied[0].exists() && !emptied[1].exists() && emptied[2].exists());
+    let later = f.write("Downloads/Scans/later.txt");
+    let mut store = scheduler::Store::load(f.home.join("schedules.json"));
+    // The saved task names the folder, so a review never binds to a later selection.
+    assert_eq!(store.jobs[0].command, format!("delete everything in \"{}\" everyday", scans.display()));
+    assert!(store.jobs[0].repeat.as_ref().unwrap().command.contains(scans.to_str().unwrap()));
+    let review = store.jobs[0].command.clone();
+    store.jobs[0].due = chrono::Local::now() - chrono::Duration::days(2);
+    *f.state.schedules.lock().unwrap() = store;
+    run_due_tasks(&f.state).unwrap();
+    assert!(!later.exists() && scans.is_dir() && nested.exists());
+    // Reviewing the saved task with another folder selected still means Scans,
+    // which is now empty; Old (with x.png) must not be planned.
+    take_selection(&f.state, vec![old.clone()]);
+    let outcome = f.command(&review);
+    assert!(!matches!(outcome, Outcome::Plan { .. }), "{outcome:?}");
+    assert!(emptied[2].exists());
+}

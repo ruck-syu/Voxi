@@ -1385,6 +1385,13 @@ impl<'a> Planner<'a> {
         let mut previous = Vec::new();
         let mut previous_folder = None;
         let mut created_targets = HashSet::<PathBuf>::new();
+        // Deletions from places each step names don't feed one another, so a
+        // step with nothing to delete is skipped, as in a shortcut ("empty
+        // these folders" when one is already empty). Other chains stop.
+        let independent_deletes = commands.iter().all(|intent| {
+            matches!(intent, Intent::Trash { src } if !matches!(src, Source::Item { name, folder: None } if name == CHAIN_OUTPUT || name == CHAIN_OUTPUTS))
+        });
+        let mut skipped = Vec::new();
         for (index, intent) in commands.iter().enumerate() {
             if !matches!(
                 intent,
@@ -1467,6 +1474,7 @@ impl<'a> Planner<'a> {
                 }
             }
             let start = self.actions.len();
+            let warnings = self.warnings.len();
             let result = match &bound {
                 Intent::CreateFolders { names, parent } => {
                     let (title, parent) = self.create_folders(names, parent.as_deref())?;
@@ -1484,6 +1492,16 @@ impl<'a> Planner<'a> {
             };
             self.chain_input.clear();
             match result {
+                Err(Stop::NothingToChange(message)) if independent_deletes => {
+                    // The message already carries this step's notes.
+                    self.warnings.truncate(warnings);
+                    skipped.push(format!("Skipped command {}: {message}", index + 1));
+                    #[cfg(test)]
+                    if let Some(ends) = &mut self.chain_action_ends {
+                        ends.push(self.actions.len());
+                    }
+                    continue;
+                }
                 Err(Stop::NothingToChange(message))
                     if matches!(
                         commands.get(index + 1).and_then(Intent::source),
@@ -1537,6 +1555,14 @@ impl<'a> Planner<'a> {
                     _ => None,
                 })
                 .collect();
+        }
+        if !skipped.is_empty() {
+            if self.actions.is_empty() {
+                return Err(Stop::NothingToChange(skipped.join(" ")));
+            }
+            let ran = commands.len() - skipped.len();
+            self.warnings.extend(skipped);
+            return Ok(format!("Run {ran} of {} commands", commands.len()));
         }
         Ok(format!("Run {} commands", commands.len()))
     }

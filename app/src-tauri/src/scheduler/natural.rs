@@ -21,8 +21,9 @@ pub(super) fn normalize(text: &str) -> Result<String, String> {
     }
     let masked = crate::parse::phrase::unquoted_text(&result).ok_or("Close the quotation marks first.")?;
     // A schedule prefix ends at the first action verb, outside quoted names.
-    static ACTION: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(move|copy|create|make|rename|delete|trash|list|find|sort|organize|zip|unzip)\b").unwrap());
+    static ACTION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(move|copy|create|make|rename|delete|trash|empty|emty|clear|list|find|sort|organize|zip|unzip)\b").unwrap()
+    });
     static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:in\s+[0-9]|after\s+|at\s+|tomorrow\b|today\b|tonight\b|this\s+(?:morning|evening|afternoon)\b|every\b|everyday\b|daily\b|weekly\b|monthly\b|on\s+|next\s+)").unwrap()
     });
@@ -83,7 +84,8 @@ pub(super) fn check_residual(text: &str) -> Result<(), String> {
 
 type OneTime = Option<(String, Option<DateTime<Local>>)>;
 pub(super) fn one_time(text: &str, now: DateTime<Local>) -> Result<OneTime, String> {
-    let masked = crate::parse::phrase::unquoted_text(text).ok_or("Close the quotation marks first.")?;
+    // Quoted spans are barriers, so a clause can't start inside a quoted name.
+    let masked = crate::parse::phrase::syntax_text(text).ok_or("Close the quotation marks first.")?;
     static COMPOUND: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\s+(?:in|after)\s+([0-9]+)\s+(?:hours?|hrs?)\s+and\s+([0-9]+)\s+(?:minutes?|mins?)\s*[.!]?$").unwrap()
     });

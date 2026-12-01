@@ -151,7 +151,7 @@ pub(crate) fn unquoted_text(s: &str) -> Option<String> {
 }
 
 /// Mask quoted spans with non-whitespace barriers, keeping byte offsets.
-pub(super) fn syntax_text(s: &str) -> Option<String> {
+pub(crate) fn syntax_text(s: &str) -> Option<String> {
     let mut out = s.to_string();
     for (start, end) in quoted_ranges(s).ok()?.into_iter().rev() {
         out.replace_range(start..end, &"_".repeat(end - start));

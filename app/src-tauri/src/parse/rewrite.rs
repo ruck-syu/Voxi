@@ -39,7 +39,7 @@ static JUST_NOW: LazyLock<Regex> = re!(r"(?i)\bjust\s+now$");
 /// These are *phrases*: a filename token such as "Permanent Resident Card.pdf"
 /// must stay a literal name, so the caller removes filename tokens first.
 static PERMANENT_PHRASE: LazyLock<Regex> = re!(
-    r"(?i)(?:\bpermanently\b|\bfor\s+(?:good|ever|real)\b|\bforever\b|\birreversibly\b|\birrecoverably\b|\bsecurely\s+erase\b|\b(?:shred|wipe)\s+|\bpermanent\s+(?:delete|deletion|removal|erase|wipe|trash)\b|\b(?:delete|deletion|remove|removal|trash)\b[^.?!]{0,80}\bpermanent\b|\b(?:empty|emty|erase|clear(?:\s+out)?)\s+(?:the\s+|my\s+)?(?:trash|bin|recycle\s+bin)\b|\bwithout\s+(?:the\s+|using\s+(?:the\s+)?)?(?:trash|bin|recycle\s+bin)\b|\b(?:so\s+(?:it|they)\s+(?:can't|cannot|can\s+not|won't|will\s+not)\s+be\s+recovered|can't\s+be\s+recovered)\b)"
+    r"(?i)(?:\bpermanently\b|\bfor\s+(?:good|ever|real)\b|\bforever\b|\birreversibly\b|\birrecoverably\b|\bsecurely\s+erase\b|\b(?:shred|wipe)\s+|\bpermanent\s+(?:delete|deletion|removal|erase|wipe|trash)\b|\b(?:delete|deletion|remove|removal|trash)\b[^.?!]{0,80}\bpermanent\b|\b(?:empty|emty|erase|clear)(?:\s+out)?\s+(?:all\s+(?:of\s+)?)?(?:the\s+|my\s+)?(?:contents?\s+of\s+)?(?:the\s+|my\s+)?(?:trash|bin|recycle\s+bin)\b|\bwithout\s+(?:the\s+|using\s+(?:the\s+)?)?(?:trash|bin|recycle\s+bin)\b|\b(?:so\s+(?:it|they)\s+(?:can't|cannot|can\s+not|won't|will\s+not)\s+be\s+recovered|can't\s+be\s+recovered)\b)"
 );
 /// "erase notes.pdf" is a permanent-delete request, but "erase everything in
 /// Documents" is a supported bulk Trash request (see the corpus). Only an
@@ -212,6 +212,10 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^(?:toss|chuck|throw|ditch|dump)\s+(.+?)\s+(?:out|away)$", "delete $1"),
         (r"(?i)^(?:throw\s+out|get\s+rid\s+of)\s+(.+)$", "delete $1"),
         (r"(?i)^(?:toss|chuck|clear\s+out|ditch)\s+", "delete "),
+        // "empty Old Stuff", "clear these folders": what is inside goes to the
+        // Trash, never the folder. Emptying the Trash itself is refused above.
+        (r"(?i)^(?:empty|emty)(?:\s+out)?\s+(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:contents?\s+of\s+)?", "delete everything in "),
+        (r#"(?i)^clear\s+(.+?\bfolders?|"[^"]+")$"#, "delete everything in $1"),
         (r"(?i)^clean\s+(.+?)\s+up$", "clean up $1"),
         // "what pdfs are in Downloads", "pull up the PDFs in Downloads" -> "list ..."
         (r"(?i)^what\s+(.+?)\s+(?:are|is)\s+(in|on|inside)\s+(.+)$", "list $1 $2 $3"),

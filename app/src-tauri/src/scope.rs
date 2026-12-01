@@ -197,7 +197,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             .transpose()?;
         let type_noun = parse::selection::type_noun(&reference);
         let zip = snapshot.label == FINDER_SELECTION_LABEL && matches!(intent, Intent::Zip { .. });
-        let folder = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder"));
+        let folder = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder") || noun.eq_ignore_ascii_case("folders"));
         if folder && snapshot.label != FINDER_SELECTION_LABEL {
             continue;
         }
@@ -209,7 +209,11 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
                         .split_whitespace()
                         .any(|word| word.eq_ignore_ascii_case("file") || word.eq_ignore_ascii_case("files")));
         if folder && !zip {
-            return Err("This command uses files from your Finder selection. You can zip a selected folder.".into());
+            return Err("This command uses files from your Finder selection. You can zip or empty selected folders.".into());
+        }
+        let plural_folders = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folders"));
+        if plural_folders && snapshot.entries.iter().any(|entry| !entry.removed && !entry.identity.is_dir) {
+            return Err("Your Finder selection includes files. Select only folders, or say “zip these”.".into());
         }
         let files = (!include_folders).then(|| snapshot.files_only()).flatten();
         let snapshot = if let Some((files, notice)) = &files {
@@ -231,7 +235,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             .into_iter()
             .find_map(|key| reference.name(key))
             .or_else(|| edge.filter(|_| count == Some("1")));
-        let single = folder
+        let single = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder"))
             || reference.name("single").is_some()
             || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files
             || matches!(intent, Intent::Rename { .. } | Intent::Reveal { .. });
@@ -287,6 +291,87 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             (_, src) => intent.replace_source(src),
         }
         return Ok(Some(intent));
+    }
+    Ok(None)
+}
+
+/// Most folders "empty these folders" can name at once: one chain step each.
+const MAX_EMPTIED_FOLDERS: usize = 8;
+
+/// Clearing out folders selected in Finder ("empty these folders", "delete PDFs
+/// in this folder") becomes one step per folder that names it by its full path.
+/// The command then no longer depends on the selection, so it can repeat, and
+/// the usual named-folder rules (allowed roots, never a top-level folder) apply.
+/// `command` is the text without its schedule. Returns `None` when the
+/// selection has no folders or the command doesn't clear out the selection.
+pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Result<Option<String>, String> {
+    if snapshot.label != FINDER_SELECTION_LABEL || command.contains(MARKER) {
+        return Ok(None);
+    }
+    let folders: Vec<&Path> = snapshot.entries.iter().filter(|e| !e.removed && e.identity.is_dir).map(|e| e.path.as_path()).collect();
+    let normalized = parse::phrase::normalize(command);
+    if folders.is_empty() || !parse::allows_scoped_reference(&normalized) {
+        return Ok(None);
+    }
+    let (cleaned, subfolders) = parse::split_subfolders(&normalized);
+    let Some(unquoted) = parse::phrase::unquoted_text(&cleaned) else { return Ok(None) };
+    for reference in parse::selection::REFERENCES.captures_iter(&unquoted) {
+        let matched = reference.get(0).unwrap();
+        let words = matched.as_str().to_ascii_lowercase();
+        let noun = parse::selection::type_noun(&reference).map(str::to_ascii_lowercase);
+        // Only the whole selection or "this folder": positions, counts, files,
+        // bare numbers and "everything" keep their usual meaning.
+        let positional =
+            ["ordinal", "edge", "number", "index", "hash", "assert_count"].into_iter().any(|key| reference.name(key).is_some());
+        if positional
+            || noun.as_deref().is_some_and(|noun| !noun.starts_with("folder"))
+            || matches!(words.as_str(), "everything" | "all" | "lot" | "results")
+            || words.split_whitespace().any(|word| word == "file" || word == "files")
+        {
+            continue;
+        }
+        // The canonical wording ("delete everything in …") so the steps chain.
+        let marked = parse::canonical_in_scope(&format!("{}\"{MARKER}\"{}", &cleaned[..matched.start()], &cleaned[matched.end()..]));
+        let Some((before, after)) = marked.split_once(&format!("\"{MARKER}\"")) else { continue };
+        let Ok(Intent::Trash { src: Source::Set { folder: Some(folder), filter } }) = parse::parse(&marked) else { continue };
+        if folder != MARKER {
+            continue;
+        }
+        if subfolders != parse::Subfolders::None || filter.include_subfolders {
+            return Err("Voxi empties only the top level of selected folders. Leave out “subfolders”.".into());
+        }
+        if (reference.name("single").is_some() || noun.as_deref() == Some("folder")) && folders.len() != 1 {
+            return Err("Select one folder in Finder, or say “empty these folders”.".into());
+        }
+        if folders.len() > MAX_EMPTIED_FOLDERS {
+            return Err(format!("Voxi can empty up to {MAX_EMPTIED_FOLDERS} folders at once. Select fewer folders."));
+        }
+        let unnamed = |folder: &Path| {
+            format!("Voxi can't empty “{}” from a Finder selection. Name the folder in the command instead.", folder.display())
+        };
+        let mut steps = Vec::new();
+        let mut expected = Vec::new();
+        for folder in &folders {
+            // Folder lookup trims names, so "Scans " would land on "Scans".
+            let path = folder
+                .to_str()
+                .filter(|path| !path.contains('"') && path.trim() == *path && !path.ends_with('/'))
+                .ok_or_else(|| unnamed(folder))?;
+            steps.push(format!("{before}\"{path}\"{after}"));
+            expected.push(Intent::Trash { src: Source::Set { folder: Some(path.into()), filter: filter.clone() } });
+        }
+        let steps = steps.join(" then ");
+        // The text must read back as exactly these folders. Reading a name as
+        // words (curly quotes, commas, doubled spaces) could point elsewhere.
+        let expected = if expected.len() == 1 { expected.remove(0) } else { Intent::Chain { commands: expected } };
+        if parse::parse(&steps).ok() != Some(expected) {
+            return Err(if folders.len() == 1 {
+                unnamed(folders[0])
+            } else {
+                "Voxi couldn't empty these folders together. Say “empty these folders”, or name each folder.".into()
+            });
+        }
+        return Ok(Some(steps));
     }
     Ok(None)
 }

@@ -808,6 +808,36 @@ fn plan_input_routed(
             checked_state!(state.result_scope.lock(), Outcome::Problem { message: "Voxi state is unavailable. Restart the app.".into() });
         (context.generation, context.current.clone())
     };
+    // "Empty these folders" names each selected folder by its full path, so
+    // the rest runs as an ordinary command and may repeat.
+    let emptied_selection = match (&previous_scope, scheduler::extract_schedule(&text, now)) {
+        (Some(snapshot), Ok((base, when))) => match scope::empty_selected_folders(&base, snapshot) {
+            Ok(Some(steps)) => {
+                if let Err(message) = snapshot.validate() {
+                    return Outcome::Problem { message };
+                }
+                // The schedule must read back the same around the folder paths.
+                let rewritten = scheduler::with_schedule_of(&text, &base, &steps).filter(|rewritten| {
+                    scheduler::extract_schedule(rewritten, now).is_ok_and(|(again, again_when)| {
+                        again == steps && again_when.map(|w| w.rule.is_some()) == when.as_ref().map(|w| w.rule.is_some())
+                    })
+                });
+                let Some(rewritten) = rewritten else {
+                    return Outcome::Problem { message: "Voxi couldn't read when to empty these folders. Put the time at the end.".into() };
+                };
+                Some(rewritten)
+            }
+            Ok(None) => None,
+            Err(message) => return Outcome::Problem { message },
+        },
+        _ => None,
+    };
+    // A saved or reviewed task must name its folders, not whatever Finder
+    // selection is active later, so the rewritten text becomes the command.
+    let (text, original_text, previous_scope) = match emptied_selection.as_ref() {
+        Some(steps) => (steps.clone(), steps.clone(), None),
+        None => (text, original_text, previous_scope),
+    };
     // One scheduler reading and one parse of the command base are shared by
     // the rule path, the shortcut probe and the model gate. Re-running either
     // for each consumer used to parse the same words four or five times.
@@ -848,7 +878,9 @@ fn plan_input_routed(
     {
         return Outcome::Problem { message };
     }
-    let can_ask_model = model.enabled && previous_scope.is_none() && shortcut.is_none();
+    // The local model stays off while a Finder selection is active, including
+    // after the selection became named folders.
+    let can_ask_model = model.enabled && previous_scope.is_none() && emptied_selection.is_none() && shortcut.is_none();
     let interpreted = {
         let grammar_miss = matches!(classified, Err(parse::ParseFailure::GrammarMiss));
         if can_ask_model && (!model_fallback || grammar_miss) && plan_model::eligible(classified) {
@@ -951,7 +983,7 @@ fn plan_input_routed(
         if use_scope && context.generation != initial_generation {
             return Outcome::Problem { message: "The previous list expired. Run the list command again.".into() };
         }
-        if !use_scope {
+        if !use_scope && emptied_selection.is_none() {
             context.clear();
         }
         (context.generation, if use_scope { context.current.clone() } else { None })

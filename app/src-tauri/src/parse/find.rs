@@ -23,7 +23,10 @@ pub fn specific() -> Vec<Pattern> {
         pat("size_of", r"^(?:(?:show|what\s+is|what's|get|check|calculate|tell\s+me)\s+(?:me\s+)?)?(?:total\s+)?size\s+of\s+(.+)$", |c| {
             Some(Intent::Size { folder: folder(c, 1)? })
         }),
-        pat("how_big", r"^how\s+big\s+is\s+(.+)$", |c| Some(Intent::Size { folder: folder(c, 1)? })),
+        pat("how_big", r"^how\s+big\s+(?:(?:is|are)\s+(.+)|(.+?)\s+(?:is|are))$", |c| {
+            let folder = folder(c, 1).or_else(|| folder(c, 2).filter(|folder| folder == super::selection::MARKER))?;
+            Some(Intent::Size { folder })
+        }),
         pat("duplicates", r"^(?:list|find|show|search\s+for)\s+(?:me\s+)?duplicates?(?:\s+files)?\s+(?:in|from|on)\s+(.+)$", |c| {
             Some(Intent::Duplicates { folder: folder(c, 1)? })
         }),
@@ -45,13 +48,15 @@ pub fn specific() -> Vec<Pattern> {
         pat("how_many_any", r"^how\s+many\s+(.+)$", |c| Some(Intent::Count { src: super::phrase::set_source(&cap(c, 1)?)? })),
         pat(
             "how_much_space",
-            r"^how\s+much\s+(?:space|storage|room)\s+(?:is\s+|does\s+|do\s+)?(.+?)\s+(?:is\s+)?(?:using|takes?(?:\s+up)?|uses?)$",
+            r"^how\s+much\s+(?:space|storage|room)\s+(?:(?:is|are|does|do)\s+)?(.+?)\s+(?:is\s+)?(?:using|takes?(?:\s+up)?|uses?)$",
             |c| Some(Intent::Size { folder: folder(c, 1)? }),
         ),
         // An answer about one file's facts uses the same read-only info path.
-        pat("file_info", r"^(?:info|information|details)\s+(?:about|of|for|on)\s+(.+)$", |c| {
-            Some(Intent::List { src: super::phrase::parse_source(&cap(c, 1)?)? })
-        }),
+        pat(
+            "file_info",
+            r"^(?:(?:get|show|give)\s+(?:me\s+)?)?(?:file\s+)?(?:info|information|details)\s+(?:about|of|for|on)\s+(.+)$",
+            |c| Some(Intent::List { src: super::phrase::parse_source(&cap(c, 1)?)? }),
+        ),
         pat(
             "file_modified_when",
             r"^(?:when\s+was|when\s+did|what'?s\s+the\s+(?:modified|creation|created)\s+(?:date|time)\s+of)\s+(.+?)(?:\s+(?:modified|created|changed|last\s+modified))?$",

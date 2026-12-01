@@ -1,14 +1,19 @@
-//! Creating folders and sorting a folder into subfolders.
+//! Creating folders and sorting folders or selected files into subfolders.
 
 use super::{
-    Pattern, cap, checked_pat, pat,
+    Pattern, RefusalReason, cap, checked_pat, pat,
     phrase::{bad_destination, clean_name, folder_target, split_arguments, starts_with_non_name_word, syntax_text, unquoted_text},
+    selection,
 };
 use crate::model::Intent;
 use regex::Regex;
 use std::sync::LazyLock;
 
 static LIST_SEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s*,\s*(?:and\s+)?|\s+and\s+").unwrap());
+/// A typed selection such as "selected photos": not a folder name, and not
+/// supported as a type filter, so it misses instead of sorting a folder.
+static TYPED_SELECTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:(?:the|my)\s+)?(?:these|those|selected|chosen|highlighted|listed)\s+\S+$").unwrap());
 
 fn list_name(text: &str) -> String {
     let text = text.trim();
@@ -121,22 +126,34 @@ pub fn patterns() -> Vec<Pattern> {
             },
         ),
         pat("create_named_folders_before_location", r"^(?:create|make|add|new)\s+(.+)$", |c| names_before_location(&cap(c, 1)?)),
+        pat("put_selection_in_folders", r"^put\s+(.+?)\s+into\s+folders?\s+by\s+(type|kind|month)$", |c| {
+            selection::whole(&cap(c, 1)?)
+                .then(|| if c[2].eq_ignore_ascii_case("month") { Intent::SortSelectionByMonth } else { Intent::SortSelectionByType })
+        }),
         checked_pat(
             "sort",
-            r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)\s+(.+?)\s+(?:by|into)\s+(type|types|kind|file\s+type|extension|month|months|date)(?:\s+folders?)?(?:\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",
+            r"^(?:sort|organize|organise|group|tidy\s+up|clean\s*up)(?:\s+(.+?))?\s+(?:by\s+|into\s+(?:folders?\s+by\s+)?)(type|types|kind|file\s+type|extension|(?:creation\s+)?month|months|date)(?:\s+folders?)?(?P<recursive>\s+(?:including|with|and|plus)\s+(?:the\s+)?(?:sub-?folders?|nested\s+folders?|subdirectories|sub\s+folders))?$",
             |c| {
-                let raw = cap(c, 1)?;
-                let folder = match folder_target(&raw) {
+                let by = c.get(2)?.as_str().to_ascii_lowercase();
+                let by_month = by.contains("month") || by == "date";
+                let include_subfolders = c.name("recursive").is_some();
+                let Some(raw) = c.get(1).map(|m| m.as_str().trim()).filter(|target| !selection::whole(target)) else {
+                    return Some(if include_subfolders {
+                        Err(RefusalReason::UnsupportedFilter)
+                    } else if by_month {
+                        Ok(Intent::SortSelectionByMonth)
+                    } else {
+                        Ok(Intent::SortSelectionByType)
+                    });
+                };
+                if selection::explicit(raw) || TYPED_SELECTION.is_match(raw) {
+                    return None;
+                }
+                let folder = match folder_target(raw) {
                     Ok(folder) => folder?,
                     Err(reason) => return Some(Err(reason)),
                 };
-                let by = cap(c, 2)?.to_ascii_lowercase();
-                let include_subfolders = c[0].to_ascii_lowercase().contains("subfolders")
-                    || c[0].to_ascii_lowercase().contains("sub-folders")
-                    || c[0].to_ascii_lowercase().contains("sub folders")
-                    || c[0].to_ascii_lowercase().contains("nested folders")
-                    || c[0].to_ascii_lowercase().contains("subdirectories");
-                Some(Ok(if by.starts_with("month") || by == "date" {
+                Some(Ok(if by_month {
                     Intent::SortByMonth { folder, include_subfolders }
                 } else {
                     Intent::SortByType { folder, include_subfolders }

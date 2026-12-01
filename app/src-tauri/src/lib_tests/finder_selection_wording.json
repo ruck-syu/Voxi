@@ -1,0 +1,720 @@
+[
+  {
+    "name": "zip-selected-documents",
+    "cause": "archives",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "zip these",
+      "zip those",
+      "zip them please",
+      "Zip up the selected files.",
+      "Can you zip the highlighted items?",
+      "okay zip what I picked",
+      "make an archive out of these files",
+      "put these together into a zip",
+      "zip the lot"
+    ],
+    "expect": {"plan":[["zip","2 items","archive.zip"]],"add":{"Downloads/Trip/archive.zip":{"zip_entries":["trip notes.txt","ticket.pdf"]}}}
+  },
+  {
+    "name": "zip-entire-twelve-file-selection",
+    "cause": "archives",
+    "files": ["Downloads/Launch/agenda.txt","Downloads/Launch/brief.pdf","Downloads/Launch/budget.csv","Downloads/Launch/cover.png","Downloads/Launch/draft.md","Downloads/Launch/guest list.txt","Downloads/Launch/itinerary.pdf","Downloads/Launch/map.png","Downloads/Launch/notes.txt","Downloads/Launch/receipt.pdf","Downloads/Launch/schedule.csv","Downloads/Launch/signage.png","Downloads/Launch/unselected.pdf"],
+    "selected": ["Downloads/Launch/agenda.txt","Downloads/Launch/brief.pdf","Downloads/Launch/budget.csv","Downloads/Launch/cover.png","Downloads/Launch/draft.md","Downloads/Launch/guest list.txt","Downloads/Launch/itinerary.pdf","Downloads/Launch/map.png","Downloads/Launch/notes.txt","Downloads/Launch/receipt.pdf","Downloads/Launch/schedule.csv","Downloads/Launch/signage.png"],
+    "command": "zip all of them",
+    "expect": {"plan":[["zip","12 items","archive.zip"]],"add":{"Downloads/Launch/archive.zip":{"zip_entries":["agenda.txt","brief.pdf","budget.csv","cover.png","draft.md","guest list.txt","itinerary.pdf","map.png","notes.txt","receipt.pdf","schedule.csv","signage.png"]}}}
+  },
+  {
+    "name": "named-archive-across-folders",
+    "cause": "archives",
+    "files": ["Downloads/agenda.txt","Documents/café budget.csv","Pictures/unselected.png"],
+    "selected": ["Downloads/agenda.txt","Documents/café budget.csv"],
+    "command": [
+      "zip these as \"Board Pack.zip\"",
+      "compress them into \"Board Pack.zip\"",
+      "Make a zip out of these called \"Board Pack.zip\".",
+      "Could you bundle those files into a zip called \"Board Pack.zip\"?",
+      "turn my selection into an archive named \"Board Pack.zip\"",
+      "pack the selected ones into a zip named \"Board Pack.zip\"",
+      "archive what I selected as \"Board Pack.zip\"",
+      "zip the files I picked into \"Board Pack.zip\"",
+      "create a zip using my selected items as \"Board Pack.zip\"",
+      "uh put them into a zip called \"Board Pack.zip\""
+    ],
+    "expect": {"plan":[["zip","2 items","Board Pack.zip"]],"add":{"Downloads/Board Pack.zip":{"zip_entries":["agenda.txt","café budget.csv"]}}}
+  },
+  {
+    "name": "single-compression",
+    "cause": "archives",
+    "files": ["Documents/notes from café.txt","Documents/do not touch.txt"],
+    "selected": ["Documents/notes from café.txt"],
+    "command": [
+      "compress it",
+      "zip this",
+      "Zip this file for me.",
+      "Could you archive the one I picked?",
+      "compress the file",
+      "please zip the selection",
+      "make a zip from the highlighted file",
+      "zip it up",
+      "zip up this one",
+      "zip"
+    ],
+    "expect": {"plan":[["zip","notes from café.txt","notes from café.txt.zip"]],"add":{"Documents/notes from café.txt.zip":{"zip_entries":["Documents/notes from café.txt"]}}}
+  },
+  {
+    "name": "zip-image-subset",
+    "cause": "archives",
+    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png"],
+    "selected": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf"],
+    "command": [
+      "zip these pics",
+      "zip only the selected photos",
+      "zip the photos I picked",
+      "compress those images",
+      "Create a zip of the highlighted pictures.",
+      "zip up the chosen images",
+      "zip the selected photos",
+      "Could you make an archive from these images?",
+      "zip these photos together",
+      "zip just the highlighted images"
+    ],
+    "expect": {"plan":[["zip","2 items","images.zip"]],"add":{"Pictures/images.zip":{"zip_entries":["shores.png","hills.png"]}}}
+  },
+  {
+    "name": "extract-here",
+    "cause": "extraction",
+    "files": ["Documents/session notes.txt","Downloads/unselected.txt"],
+    "selected": ["Downloads/Workshop.zip"],
+    "command": [
+      "unzip it",
+      "extract this",
+      "Please unpack the selected archive.",
+      "decompress that file",
+      "expand the highlighted zip",
+      "unzip",
+      "unzip these",
+      "Could you unzipp the selected zip?",
+      "extract what I picked",
+      "unpack it for me"
+    ],
+    "expect": {"plan":[["unzip","Workshop.zip","→ ~/Downloads/Workshop"]],"add":{"Downloads/Workshop":"directory","Downloads/Workshop/session notes.txt":{"from":"Documents/session notes.txt"}}},
+    "archives": {"Downloads/Workshop.zip":"Documents/session notes.txt"}
+  },
+  {
+    "name": "extract-to-another-root",
+    "cause": "extraction",
+    "files": ["Documents/session notes.txt","Downloads/unselected.txt"],
+    "selected": ["Downloads/Workshop.zip"],
+    "command": [
+      "unzip it to Documents",
+      "extract the selected archive into Documents",
+      "could you unpack this in Documents",
+      "decompress that zip to Documents",
+      "expand this one into Documents",
+      "unzip what I selected to Documents",
+      "put the contents of this zip in Documents",
+      "unzip the highlighted file into my Documents",
+      "extract these to Documents please",
+      "unzip Workshop.zip to Documents"
+    ],
+    "expect": {"plan":[["unzip","Workshop.zip","→ ~/Documents/Workshop"]],"add":{"Documents/Workshop":"directory","Documents/Workshop/session notes.txt":{"from":"Documents/session notes.txt"}}},
+    "archives": {"Downloads/Workshop.zip":"Documents/session notes.txt"}
+  },
+  {
+    "name": "pdf-mixed-selection",
+    "cause": "pdf",
+    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png"],
+    "selected": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf"],
+    "command": [
+      "pdf",
+      "can you make a pdf out of these",
+      "make these into a pdf",
+      "turn those into one pdf",
+      "Convert my selection to a PDF.",
+      "generate a pdf using the highlighted images",
+      "save these as a pdf",
+      "Make a single PDF from the pictures I picked.",
+      "pdf from these photos"
+    ],
+    "expect": {"plan":[["images_to_pdf","2 images","images.pdf"]],"add":{"Pictures/images.pdf":{"pdf_pages":2}}}
+  },
+  {
+    "name": "pdf-portable-name",
+    "cause": "pdf",
+    "files": ["Documents/会議 notes.png","Pictures/side view.png","Pictures/spare.png"],
+    "selected": ["Documents/会議 notes.png","Pictures/side view.png"],
+    "command": [
+      "Make a PDF from the selected ones called Handout.pdf.",
+      "create a pdf of what I picked as Handout.pdf",
+      "turn the highlighted images into a PDF named Handout.pdf",
+      "convert these to pdf called Handout.pdf",
+      "generate PDF with these images into Handout.pdf",
+      "combine them into one PDF called Handout.pdf",
+      "make pdf from the selection called Handout.pdf",
+      "Could you save these as a PDF named Handout.pdf?",
+      "uh pdf of these as Handout.pdf"
+    ],
+    "expect": {"plan":[["images_to_pdf","2 images","Handout.pdf"]],"add":{"Documents/Handout.pdf":{"pdf_pages":2}}}
+  },
+  {
+    "name": "convert-mixed-to-jpeg",
+    "cause": "images",
+    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png"],
+    "selected": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf"],
+    "command": [
+      "jpg",
+      "to jpeg",
+      "convert these to jpg",
+      "make these JPEGs",
+      "could you save the selected photos as JPEG files?",
+      "change what I picked to JPG",
+      "turn the highlighted pictures into jpgs",
+      "cnvert these photos to jpeg",
+      "convert them jpeg"
+    ],
+    "expect": {"plan":[["convert_image","shores.png","shores.jpg"],["convert_image","hills.png","hills.jpg"]],"add":{"Pictures/shores.jpg":"jpeg","Pictures/hills.jpg":"jpeg"}}
+  },
+  {
+    "name": "convert-pronouns-and-collision",
+    "cause": "images",
+    "files": ["Pictures/猫 day.png","Pictures/猫 day.jpg","Pictures/ unselected.png"],
+    "selected": ["Pictures/猫 day.png"],
+    "command": [
+      "convert it to jpg",
+      "turn this one into a jpeg",
+      "could you change that to jpg?",
+      "save the one I chose as JPG",
+      "save this photo in JPEG format",
+      "convert the first one to jpg",
+      "jpg please",
+      "turn this file to jpg",
+      "Can you make it a JPEG?"
+    ],
+    "expect": {"plan":[["convert_image","猫 day.png","猫 day 2.jpg"]],"add":{"Pictures/猫 day 2.jpg":"jpeg"}}
+  },
+  {
+    "name": "resize-mixed-selection",
+    "cause": "images",
+    "files": ["Pictures/shores.png","Pictures/hills.png","Pictures/receipt.pdf","Pictures/unselected.png","Pictures/Album.png/nested.png"],
+    "selected": ["Pictures/Album.png","Pictures/shores.png","Pictures/receipt.pdf"],
+    "command_notice": "1 folder left out",
+    "command": [
+      "resize the first image to 2px",
+      "resize these to 2px",
+      "Scale the selected photos down to 2 pixels.",
+      "shrink this image to 2px wide",
+      "make these photos 2px wide",
+      "can you resize what I picked to 2 px across",
+      "re size the selected images to 2px",
+      "resize highlighted picture 2 pixels"
+    ],
+    "expect": {"plan":[["resize_image","shores.png","→ 2 px wide"]],"add":{"Pictures/shores.png":{"png_width":2},"Pictures/_to_delete":"directory","Pictures/_to_delete/.voxi-originals":"directory","Pictures/_to_delete/.voxi-originals/{stamp}":"directory","Pictures/_to_delete/.voxi-originals/{stamp}/shores.png":{"from":"Pictures/shores.png"}},"undo_directories":["Pictures/_to_delete","Pictures/_to_delete/.voxi-originals","Pictures/_to_delete/.voxi-originals/{stamp}"]}
+  },
+  {
+    "name": "rename-one",
+    "cause": "rename",
+    "files": ["Documents/meeting notes.txt","Documents/keep.txt"],
+    "selected": ["Documents/meeting notes.txt"],
+    "command": [
+      "rename it to \"team notes\"",
+      "call it \"team notes\"",
+      "rename this \"team notes\"",
+      "rename this one to \"team notes\"",
+      "Change the name of the highlighted file to \"team notes\".",
+      "could you rename what i picked as \"team notes\"?",
+      "give the selected file the name \"team notes\"",
+      "rneme this file to \"team notes\"",
+      "set its name to \"team notes\""
+    ],
+    "expect": {"plan":[["rename","meeting notes.txt","team notes.txt"]],"add":{"Documents/team notes.txt":{"from":"Documents/meeting notes.txt"}},"remove":["Documents/meeting notes.txt"]}
+  },
+  {
+    "name": "rename-one-from-many",
+    "cause": "rename",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "rename the first one to draft",
+      "rename file 1 to draft",
+      "rename 1st file to draft",
+      "name the first file draft",
+      "could you call the first one draft",
+      "change the first one to draft.txt",
+      "give the first item the name draft",
+      "rename the first selected file to draft",
+      "rename number 1 as draft"
+    ],
+    "expect": {"plan":[["rename","zeta.txt","draft.txt"]],"add":{"Downloads/draft.txt":{"from":"Downloads/zeta.txt"}},"remove":["Downloads/zeta.txt"]}
+  },
+  {
+    "name": "number-in-finder-order",
+    "cause": "rename",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt","Downloads/Folder/nested.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/Folder","Downloads/alpha.txt"],
+    "command_notice": "1 folder left out",
+    "command": [
+      "number these as scan-01",
+      "renumber them like scan-01",
+      "sequence the selected ones as scan-01",
+      "rename these files to scan-01, scan-02",
+      "rename what I picked to scan-01, scan-02",
+      "Could you number the highlighted files as scan-01?",
+      "rename the selected ones sequentially as scan-01",
+      "number those files starting at scan-01",
+      "number my selection as scan-01"
+    ],
+    "expect": {"plan":[["rename","zeta.txt","scan-01.txt"],["rename","alpha.txt","scan-02.txt"]],"add":{"Downloads/scan-01.txt":{"from":"Downloads/zeta.txt"},"Downloads/scan-02.txt":{"from":"Downloads/alpha.txt"}},"remove":["Downloads/zeta.txt","Downloads/alpha.txt"]}
+  },
+  {
+    "name": "bulk-prefix",
+    "cause": "rename",
+    "files": ["Downloads/2026/budget.csv","Downloads/2026/draft.txt","Downloads/2026/untouched.txt"],
+    "selected": ["Downloads/2026/budget.csv","Downloads/2026/draft.txt"],
+    "command": [
+      "add prefix \"old-\" to these",
+      "add the prefix \"old-\" to the selected names",
+      "prefix these files with \"old-\"",
+      "could you add a prefix \"old-\" to the highlighted files",
+      "put \"old-\" at the start of these filenames",
+      "add prefix \"old-\" to what I picked",
+      "add prefix \"old-\" to the names of those",
+      "add prefix \"old-\" to all of them",
+      "uh add \"old-\" to the start of their names"
+    ],
+    "expect": {"plan":[["rename","budget.csv","old-budget.csv"],["rename","draft.txt","old-draft.txt"]],"add":{"Downloads/2026/old-budget.csv":{"from":"Downloads/2026/budget.csv"},"Downloads/2026/old-draft.txt":{"from":"Downloads/2026/draft.txt"}},"remove":["Downloads/2026/budget.csv","Downloads/2026/draft.txt"]}
+  },
+  {
+    "name": "move-across-folders",
+    "cause": "transfer",
+    "files": ["Downloads/invoice.pdf","Pictures/été.png","Downloads/keep.pdf","Pictures/keep.png"],
+    "selected": ["Downloads/invoice.pdf","Pictures/été.png"],
+    "command": [
+      "move these to Documents",
+      "could you move these to Documents?",
+      "put what I picked in Documents",
+      "drop the selected ones into Documents",
+      "move those into my Documents folder",
+      "transfer the highlighted files to Documents",
+      "mvoe them to documents",
+      "move selection documents",
+      "shift everything I selected over to Documents"
+    ],
+    "expect": {"plan":[["move","invoice.pdf","→ ~/Documents"],["move","été.png","→ ~/Documents"]],"add":{"Documents/invoice.pdf":{"from":"Downloads/invoice.pdf"},"Documents/été.png":{"from":"Pictures/été.png"}},"remove":["Downloads/invoice.pdf","Pictures/été.png"]}
+  },
+  {
+    "name": "move-to-existing-folder",
+    "cause": "transfer",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "uh, put these in the Archive folder",
+      "move them to Archive",
+      "file the highlighted items under Archive",
+      "relocate what I chose to Archive",
+      "move everything I picked into Archive",
+      "Move my selection to the Archive folder.",
+      "store them in Archive",
+      "send those to Archive for me",
+      "can you move these files to archive"
+    ],
+    "expect": {"plan":[["move","trip notes.txt","→ ~/Documents/Archive"],["move","ticket.pdf","→ ~/Documents/Archive"]],"add":{"Documents/Archive/trip notes.txt":{"from":"Downloads/Trip/trip notes.txt"},"Documents/Archive/ticket.pdf":{"from":"Downloads/Trip/ticket.pdf"}},"remove":["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"]},
+    "directories": ["Documents/Archive"]
+  },
+  {
+    "name": "copy-filtered-selection",
+    "cause": "transfer",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "copy these PDFs to Desktop",
+      "copy the selected PDF to Desktop",
+      "can you copy only the highlighted PDFs to Desktop?",
+      "duplicate the PDFs I picked to Desktop",
+      "copy PDFs to Desktop",
+      "copy those pdfs onto Desktop",
+      "cpy the selected PDFs to desktop",
+      "copy just the PDFs from my selection to Desktop",
+      "make a copy of the selected PDF on Desktop"
+    ],
+    "expect": {"plan":[["copy","ticket.pdf","→ ~/Desktop"]],"add":{"Desktop/ticket.pdf":{"from":"Downloads/Trip/ticket.pdf"}}}
+  },
+  {
+    "name": "copy-last-one",
+    "cause": "transfer",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt","Pictures/original.png"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "copy the last one to Desktop",
+      "copy the second file to Desktop",
+      "copy item 2 to Desktop",
+      "copy the 2nd one to my desktop",
+      "Could you duplicate the second selected file to Desktop?",
+      "copy #2 to Desktop",
+      "copy number 2 to Desktop",
+      "copy second to desktop",
+      "copy the last selected item to Desktop please"
+    ],
+    "expect": {"plan":[["copy","alpha.txt","→ ~/Desktop"]],"add":{"Desktop/alpha.txt":{"from":"Downloads/alpha.txt"}}}
+  },
+  {
+    "name": "duplicate-alongside",
+    "cause": "transfer",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "duplicate these",
+      "Please duplicate the selected files.",
+      "make copies of these",
+      "duplicate what I picked",
+      "copy them here",
+      "duplicate the highlighted items",
+      "make a second copy of each",
+      "dup these",
+      "duplicate all of them"
+    ],
+    "expect": {"plan":[["copy","zeta.txt","→ ~/Downloads"],["copy","alpha.txt","→ ~/Downloads"]],"add":{"Downloads/zeta copy.txt":{"from":"Downloads/zeta.txt"},"Downloads/alpha copy.txt":{"from":"Downloads/alpha.txt"}}}
+  },
+  {
+    "name": "trash-selected-not-siblings",
+    "cause": "trash",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "trash these",
+      "move them to the Trash",
+      "put those files in the bin",
+      "could you trash what i selected?",
+      "delete the highlighted ones",
+      "get rid of the selected files",
+      "send my selection to Trash",
+      "uh trash what I picked",
+      "remove these two"
+    ],
+    "expect": {"plan":[["trash","trip notes.txt","→ Trash"],["trash","ticket.pdf","→ Trash"]],"add":{".Trash/trip notes.txt":{"from":"Downloads/Trip/trip notes.txt"},".Trash/ticket.pdf":{"from":"Downloads/Trip/ticket.pdf"}},"remove":["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"]}
+  },
+  {
+    "name": "trash-last-one",
+    "cause": "trash",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "trash the last one",
+      "delete the second file",
+      "throw out the last file",
+      "put the last selected file in the bin",
+      "trash file 2",
+      "could you send item 2 to Trash?",
+      "remove the 2nd one",
+      "bin the last item",
+      "trash the last thing I selected"
+    ],
+    "expect": {"plan":[["trash","alpha.txt","→ Trash"]],"add":{".Trash/alpha.txt":{"from":"Downloads/alpha.txt"}},"remove":["Downloads/alpha.txt"]}
+  },
+  {
+    "name": "sort-types-across-folders",
+    "cause": "sorting",
+    "files": ["Downloads/Trip/coast.png","Pictures/pass.pdf","Downloads/Trip/keep.png","Pictures/keep.pdf"],
+    "selected": ["Downloads/Trip/coast.png","Pictures/pass.pdf"],
+    "command": [
+      "sort by type",
+      "sort these by type",
+      "group those files by kind",
+      "organize the highlighted items by file type",
+      "sort what i picked by type",
+      "sort my selection by kind",
+      "could you sort the selected ones into folders by type?",
+      "sort the files I chose by type",
+      "organise these by type"
+    ],
+    "expect": {"plan":[["create_folder","Images","~/Downloads/Trip"],["move","coast.png","~/Downloads/Trip/Images"],["create_folder","PDFs","~/Pictures"],["move","pass.pdf","~/Pictures/PDFs"]],"add":{"Downloads/Trip/Images":"directory","Downloads/Trip/Images/coast.png":{"from":"Downloads/Trip/coast.png"},"Pictures/PDFs":"directory","Pictures/PDFs/pass.pdf":{"from":"Pictures/pass.pdf"}},"remove":["Downloads/Trip/coast.png","Pictures/pass.pdf"]}
+  },
+  {
+    "name": "sort-month-in-same-folder",
+    "cause": "sorting",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "sort by month",
+      "sort those by month",
+      "organize the selected files by month",
+      "group the highlighted ones by month",
+      "sort the files I picked into month folders",
+      "sort what I picked by month",
+      "organise them by month",
+      "sort selection by month",
+      "could you put these into folders by month?"
+    ],
+    "expect": {"plan":[["create_folder","{month}","~/Downloads/Trip"],["move","trip notes.txt","~/Downloads/Trip/{month}"],["move","ticket.pdf","~/Downloads/Trip/{month}"]],"add":{"Downloads/Trip/{month}":"directory","Downloads/Trip/{month}/trip notes.txt":{"from":"Downloads/Trip/trip notes.txt"},"Downloads/Trip/{month}/ticket.pdf":{"from":"Downloads/Trip/ticket.pdf"}},"remove":["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"]}
+  },
+  {
+    "name": "reveal-only-selected-file",
+    "cause": "finder",
+    "files": ["Downloads/hidden in plain sight.txt","Documents/hidden in plain sight.txt","Pictures/keep.png"],
+    "selected": ["Documents/hidden in plain sight.txt"],
+    "command": [
+      "show it in Finder",
+      "reveal this file",
+      "open it in Finder",
+      "show the selected file in finder",
+      "Could you show me where this one is?",
+      "reveal what I selected",
+      "show the one I picked in Finder",
+      "open the highlighted item in Finder",
+      "reveal the selection"
+    ],
+    "expect": {"finder":"Documents/hidden in plain sight.txt"}
+  },
+  {
+    "name": "reveal-by-position",
+    "cause": "finder",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "reveal the last one",
+      "show the second item in Finder",
+      "open file 2 in Finder",
+      "reveal the 2nd file",
+      "show the last selected file in finder",
+      "where is the second file",
+      "could you show me where number 2 is?",
+      "show item 2 in finder",
+      "reveal the last selected item"
+    ],
+    "expect": {"finder":"Downloads/alpha.txt"}
+  },
+  {
+    "name": "get-file-details",
+    "cause": "information",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt"],
+    "command": [
+      "info on it",
+      "get info on this file",
+      "details for the selected file",
+      "show me details about what I picked",
+      "information about the highlighted item",
+      "get info",
+      "when was this file created?",
+      "show info for the selection",
+      "could you get details on it?"
+    ],
+    "expect": {"info":"zeta.txt in ","rows":["zeta.txt"],"total":1}
+  },
+  {
+    "name": "measure-selection",
+    "cause": "information",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip","Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command_notice": "1 folder left out",
+    "command": [
+      "how big are these?",
+      "total size of the selection",
+      "how much space do these take up",
+      "what's the size of the highlighted files?",
+      "size of what i picked",
+      "get size of selected files",
+      "could you tell me how big these are?",
+      "how much storage are those files using",
+      "size"
+    ],
+    "expect": {"info":"54 B","rows":["trip notes.txt","ticket.pdf"],"total":2}
+  },
+  {
+    "name": "pdf-needs-images",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "make a pdf out of these photos",
+      "create pdf from the selected images",
+      "pdf from these",
+      "turn these images into a pdf",
+      "PDF please",
+      "convert these to a pdf",
+      "make a pdf from the highlighted files",
+      "make these into a single PDF",
+      "save selection as pdf"
+    ],
+    "expect": {"problem":"match in the previous results."}
+  },
+  {
+    "name": "singular-resize-refuses-multiple-selection",
+    "cause": "refusals",
+    "files": ["Pictures/shores.png","Pictures/receipt.pdf","Pictures/unselected.png"],
+    "selected": ["Pictures/shores.png","Pictures/receipt.pdf"],
+    "command": "make it 2 pixels wide",
+    "expect": {"problem":"Name a file or its position"}
+  },
+  {
+    "name": "no-positional-hit",
+    "cause": "refusals",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt"],
+    "command": [
+      "move the third file to Desktop",
+      "copy item 9 to Desktop",
+      "zip file 4",
+      "trash the tenth one",
+      "rename the fourth file to draft",
+      "reveal the fifteenth one",
+      "resize the 8th file to 2px",
+      "number file 7 as scan-01",
+      "open item 6 in Finder"
+    ],
+    "expect": {"problem":"That position isn't in the displayed results"}
+  },
+  {
+    "name": "permanent-delete-refused",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "delete these permanently",
+      "shred the selected files",
+      "empty the trash",
+      "trash them for good",
+      "delete the highlighted files without trash",
+      "wipe these forever",
+      "could you delete what I picked without the Trash?",
+      "delete these and bypass Trash",
+      "securely erase the selection"
+    ],
+    "expect": {"refusal":true}
+  },
+  {
+    "name": "unsupported-actions-refused",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf"],
+    "command": [
+      "email those to my accountant",
+      "upload these to dropbox",
+      "share the selected files with everyone",
+      "turn these files into an mp3",
+      "compress these into a rar",
+      "password protect this selection",
+      "translate the text in these files to French",
+      "make a QR code for the selected files",
+      "open these in Photoshop"
+    ],
+    "expect": {"refusal":true}
+  },
+  {
+    "name": "empty-selection-refused",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": [],
+    "command": [
+      "move these to Documents",
+      "zip these",
+      "trash them",
+      "copy the selected files to Desktop",
+      "rename it to draft",
+      "make a pdf of these",
+      "convert them to jpg",
+      "zip what I picked",
+      "resize the highlighted ones to 500px"
+    ],
+    "expect": {"refusal":true},
+    "selection_notice": "Nothing was selected in Finder."
+  },
+  {
+    "name": "zip-selected-folder",
+    "cause": "archives",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],
+    "selected": ["Downloads/Trip"],
+    "command": [
+      "zip this folder",
+      "zip it",
+      "compress this",
+      "zip",
+      "make a zip of the selected folder",
+      "compress what I picked"
+    ],
+    "expect": {"plan":[["zip","Trip","Trip.zip"]],"add":{"Downloads/Trip.zip":{"zip_entries":["Trip/","Trip/trip notes.txt","Trip/ticket.pdf","Trip/spare.pdf"]}}}
+  },
+  {
+    "name": "selected-folder-file-actions-refused",
+    "cause": "refusals",
+    "files": ["Downloads/Trip/trip notes.txt"],
+    "selected": ["Downloads/Trip"],
+    "command": [
+      "copy this folder to Desktop",
+      "delete the selected folder",
+      "move the highlighted folder to Documents",
+      "reveal the selected folder in Finder"
+    ],
+    "expect": {"problem":"This command uses files from your Finder selection"}
+  },
+  {
+    "name": "zip-unicode-folder-with-nested-and-hidden-contents",
+    "cause": "archives",
+    "files": ["Downloads/旅行 notes/Day 1/maps/station.txt", "Downloads/旅行 notes/.DS_Store"],
+    "directories": ["Downloads/旅行 notes/empty"],
+    "selected": ["Downloads/旅行 notes"],
+    "command": "zip this folder",
+    "expect": {"plan":[["zip","旅行 notes","旅行 notes.zip"]],"add":{"Downloads/旅行 notes.zip":{"zip_entries":["旅行 notes/","旅行 notes/Day 1/","旅行 notes/Day 1/maps/","旅行 notes/Day 1/maps/station.txt","旅行 notes/.DS_Store","旅行 notes/empty/"]}}}
+  },
+  {
+    "name": "zip-two-selected-folders",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt", "Desktop/Maps/map.txt", "Downloads/excluded.txt"],
+    "selected": ["Downloads/Trip", "Desktop/Maps"],
+    "command": "zip these",
+    "expect": {"plan":[["zip","2 items","archive.zip"]],"add":{"Downloads/archive.zip":{"zip_entries":["Trip/","Trip/ticket.txt","Maps/","Maps/map.txt"]}}}
+  },
+  {
+    "name": "zip-selected-folder-and-file-with-output-name",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt", "Documents/loose.txt", "Downloads/excluded.txt"],
+    "selected": ["Downloads/Trip", "Documents/loose.txt"],
+    "command": ["zip these called backup.zip", "make a zip of these called backup.zip"],
+    "expect": {"plan":[["zip","2 items","backup.zip"]],"add":{"Downloads/backup.zip":{"zip_entries":["Trip/","Trip/ticket.txt","loose.txt"]}}}
+  },
+  {
+    "name": "zip-selected-folder-picks-unique-name",
+    "cause": "archives",
+    "files": ["Downloads/Trip/ticket.txt"],
+    "archives": {"Downloads/Trip.zip":"Downloads/Trip/ticket.txt"},
+    "selected": ["Downloads/Trip"],
+    "command": "zip",
+    "expect": {"plan":[["zip","Trip","Trip 2.zip"]],"add":{"Downloads/Trip 2.zip":{"zip_entries":["Trip/","Trip/ticket.txt"]}}}
+  },
+  {
+    "name": "mixed-folder-handoff",
+    "cause": "transfer",
+    "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf","Downloads/loose.txt"],
+    "selected": ["Downloads/Trip","Downloads/loose.txt"],
+    "command": [
+      "move these files to Documents",
+      "put the selected files in Documents",
+      "could you move my selection to Documents?"
+    ],
+    "expect": {"plan":[["move","loose.txt","→ ~/Documents"]],"add":{"Documents/loose.txt":{"from":"Downloads/loose.txt"}},"remove":["Downloads/loose.txt"]},
+    "command_notice": "1 folder left out"
+  },
+  {
+    "name": "copy-last-two",
+    "cause": "transfer",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt","Downloads/tail.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/tail.txt"],
+    "command": [
+      "copy the last two to Desktop",
+      "copy the last 2 files to Desktop"
+    ],
+    "expect": {"plan":[["copy","alpha.txt","→ ~/Desktop"],["copy","tail.txt","→ ~/Desktop"]],"add":{"Desktop/alpha.txt":{"from":"Downloads/alpha.txt"},"Desktop/tail.txt":{"from":"Downloads/tail.txt"}}}
+  },
+  {
+    "name": "copy-first-two",
+    "cause": "transfer",
+    "files": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/untouched.txt","Downloads/tail.txt"],
+    "selected": ["Downloads/zeta.txt","Downloads/alpha.txt","Downloads/tail.txt"],
+    "command": [
+      "could you copy the first two files to Desktop?",
+      "copy the first 2 to Desktop"
+    ],
+    "expect": {"plan":[["copy","zeta.txt","→ ~/Desktop"],["copy","alpha.txt","→ ~/Desktop"]],"add":{"Desktop/zeta.txt":{"from":"Downloads/zeta.txt"},"Desktop/alpha.txt":{"from":"Downloads/alpha.txt"}}}
+  }
+]

@@ -67,6 +67,10 @@ pub enum DateField {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filter {
+    /// A range of live rows in the current result snapshot, bound only by the
+    /// deterministic scope resolver. Persisted filters never carry row numbers.
+    #[serde(skip)]
+    pub(crate) result_rows: Option<std::ops::Range<usize>>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub file_type: Option<FileType>,
     /// Lowercase extensions without the dot, e.g. ["heic"].
@@ -242,6 +246,9 @@ pub enum Intent {
         src: Source,
         to: Destination,
     },
+    Duplicate {
+        src: Source,
+    },
     Rename {
         src: Source,
         new_name: String,
@@ -282,6 +289,8 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_subfolders: bool,
     },
+    SortSelectionByType,
+    SortSelectionByMonth,
     ConvertImage {
         src: Source,
         format: ImageFormat,
@@ -324,6 +333,9 @@ pub enum Intent {
     Size {
         folder: String,
     },
+    SizeSelection {
+        src: Source,
+    },
     Count {
         src: Source,
     },
@@ -342,6 +354,8 @@ impl Intent {
         match self {
             Self::Move { src, .. }
             | Self::Copy { src, .. }
+            | Self::Duplicate { src }
+            | Self::SizeSelection { src }
             | Self::Rename { src, .. }
             | Self::AddPrefix { src, .. }
             | Self::AddDatePrefix { src }
@@ -366,6 +380,8 @@ impl Intent {
         match self {
             Self::Move { src, .. }
             | Self::Copy { src, .. }
+            | Self::Duplicate { src }
+            | Self::SizeSelection { src }
             | Self::Rename { src, .. }
             | Self::AddPrefix { src, .. }
             | Self::AddDatePrefix { src }

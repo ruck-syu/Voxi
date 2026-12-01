@@ -62,7 +62,15 @@ impl IntentKind {
             Intent::Size { .. } => Self::Size,
             Intent::Count { .. } => Self::Count,
             Intent::Duplicates { .. } => Self::Duplicates,
-            Intent::Chain { .. } | Intent::Trash { .. } | Intent::Undo | Intent::Reveal { .. } | Intent::RecentActions => return None,
+            Intent::Chain { .. }
+            | Intent::Duplicate { .. }
+            | Intent::SizeSelection { .. }
+            | Intent::SortSelectionByType
+            | Intent::SortSelectionByMonth
+            | Intent::Trash { .. }
+            | Intent::Undo
+            | Intent::Reveal { .. }
+            | Intent::RecentActions => return None,
         })
     }
 }

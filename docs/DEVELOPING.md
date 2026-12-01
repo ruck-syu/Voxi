@@ -39,6 +39,82 @@ cd app/src-tauri && HELDOUT=heldout-3 cargo test --lib heldout -- --ignored --no
 A set stops measuring accuracy once it has been used to fix something, so write
 a new one before changing the parser.
 
+### Finder selection bench
+
+Run the macOS bench with a status line for each case:
+
+```bash
+cd app/src-tauri
+env -u VOXI_PLAN_MODEL_DIR rustup run stable cargo test --locked --lib finder_selection_bench -- --nocapture
+```
+
+Add a row to the [original case table](../app/src-tauri/src/lib_tests/finder_selection_cases.json)
+or the [wording corpus](../app/src-tauri/src/lib_tests/finder_selection_wording.json).
+Supply a unique `name`, a list of `files`, the `selected` paths in Finder order,
+and the spoken `command`. Use a command array when wordings share a fixture
+and an expected outcome. The optional `cause` groups the status counts.
+Paths are relative to the temporary home, under
+`Desktop`, `Documents`, `Downloads`, or `Pictures`. Parent directories are
+created automatically. Use `directories` for empty folders. `.png` files
+contain a 4 × 4 PNG. Other input files contain their path as text. Use `archives`
+to map a ZIP fixture path to a source file to include as its member.
+
+- For an action, list the `expect.plan` rows in preview order as `[kind, primary, detail substring]`.
+  Use `expect.remove` for paths that disappear and `expect.add` for outputs.
+  An output can be `{"from": "Downloads/source.txt"}`, `{"pdf_pages": 2}`,
+  `{"zip_entries": ["file.txt"]}`, `{"png_width": 2}`, `"jpeg"`, or
+  `"directory"`. ZIP member
+  checking skips macOS metadata. Use `.Trash/filename` for trashed files.
+  Every other entry must stay unchanged, and undo must restore the original
+  layout and file contents in all four folders. For resize, use `{stamp}`
+  in the backup path and list the empty directories that undo leaves in
+  `undo_directories`. For month sort, `{month}` resolves to the first
+  selected file's creation month.
+- For a refusal, use `expect.problem` for a message substring or
+  `expect.not_understood` for the echoed command. Use `expect.refusal` for
+  either response when the wording doesn't matter. Use `selection_notice` for
+  a Finder handoff notice such as a skipped folder or an empty selection.
+- For read-only results, specify a title fragment in `expect.info` together
+  with ordered row names and a total. For Finder commands, `expect.finder`
+  checks the exact planned target and unchanged disk without opening Finder.
+- Set `local_model` to `true` for a model-dependent case. Run with
+  `VOXI_PLAN_MODEL_DIR=/path/to/local/package` in place of the `env -u` prefix
+  to include it. A missing package skips those rows.
+- For a known bug, key an entry in the [known failures file](../app/src-tauri/src/lib_tests/finder_selection_known_failures.json)
+  by the original command and include a one-line `reason` and the current
+  `error_contains` substring. The test fails on a changed error or an unexpected pass.
+
+#### Expanded benchmark results
+
+The baseline ran 315 new commands plus the 21 original cases after merging
+selection sort. Both runs in this table unset `VOXI_PLAN_MODEL_DIR`.
+
+| Area | Baseline pass | Baseline fail | Final pass | Final known failure |
+|---|---:|---:|---:|---:|
+| ZIP and compression | 20 | 20 | 40 | 0 |
+| Extraction | 1 | 19 | 20 | 0 |
+| Open and reveal in Finder | 0 | 18 | 18 | 0 |
+| Image conversion and resize | 9 | 18 | 26 | 0 |
+| File details and size | 0 | 18 | 18 | 0 |
+| Original cases | 20 | 0 | 20 | 0 |
+| PDF from images | 5 | 13 | 18 | 0 |
+| Refusals | 41 | 9 | 51 | 0 |
+| Rename | 14 | 22 | 35 | 1 |
+| Sort | 11 | 7 | 18 | 0 |
+| Move, copy, and duplicate | 19 | 33 | 51 | 1 |
+| Trash | 10 | 8 | 18 | 0 |
+| **Total** | **150** | **185** | **333** | **2** |
+
+The baseline had zero known failures and the final run had zero unexpected
+failures. Each run skipped one optional model case. With the installed local
+package selected, the final run had 333 passes, three known failures, and
+zero skipped cases. The active Finder snapshot suppresses inference before the
+request reaches the local model.
+
+After the baseline, the ambiguous singular resize command was moved to the
+refusal group, the size expectation was corrected to 54 bytes, and one archive
+fixture was expanded from two selected files to twelve.
+
 ### Converting wrong-result feedback to test candidates
 
 Developers can turn local wrong-result reports into parser test candidates with

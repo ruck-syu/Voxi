@@ -27,13 +27,17 @@ pub fn patterns() -> Vec<Pattern> {
             r"^(?:(?:show|list|view|see)\s+(?:me\s+)?(?:(?:recent|last|previous|past)\s+)?(?:actions|changes|commands|history)|history|recent\s+actions|what\s+changed(?:\s+(?:recently|lately))?|(?:show|display|view|list|open|see|pull\s+up|check)\s+(?:(?:to\s+)?me,?\s+)?(?:an?\s+)?(?:(?:(?:past|recent|earlier|previous|last)\s+)?(?:actions|changes|commands|operations)(?:\s+(?:history|log))?|history(?:\s+log)?|(?:list|log|record|history|rundown|timeline|summary)\s+of\s+(?:what\s+(?:i'?ve|i\s+have|you'?ve|you\s+have)\s+(?:been\s+)?(?:doing|done)|(?:(?:earlier|recent|past|previous|last)\s+)?(?:actions|changes|commands|operations|files?\s+operations))|(?:actions?|activity|command|operations?)\s+(?:history|log)))$",
             |_| Some(Intent::RecentActions),
         ),
-        pat("reveal_in_finder", r"^(?:open|reveal|show)\s+(?:me\s+)?(.+?)\s+in\s+finder$", |c| {
+        pat("reveal_in_finder", r"^(?:open|reveal|show|find)\s+(?:me\s+)?(.+?)\s+in\s+finder$", |c| {
             Some(Intent::Reveal { target: reveal_target(&cap(c, 1)?)? })
         }),
         pat("reveal", r"^reveal\s+(.+)$", |c| Some(Intent::Reveal { target: reveal_target(&cap(c, 1)?)? })),
         // "show me where report.pdf is". Plain "where is" stays a refusal.
         pat("where_is", r"^(?:show|tell)\s+me\s+where\s+(?:is\s+|are\s+)?(.+?)(?:\s+(?:is|are))?$", |c| {
             Some(Intent::Reveal { target: reveal_target(&cap(c, 1)?)? })
+        }),
+        pat("where_selection", r"^where\s+(?:is|are)\s+(.+)$", |c| {
+            let target = reveal_target(&cap(c, 1)?)?;
+            (target == super::selection::MARKER).then_some(Intent::Reveal { target })
         }),
     ]
 }

@@ -647,7 +647,8 @@ impl Settings {
             for c in &mut commands {
                 match crate::parse::parse_resolved(c) {
                     Err(_) => return Err(format!("In “{phrase}”, Voxi doesn't understand “{c}”.")),
-                    Ok((Intent::RecentActions | Intent::Undo, _)) => {
+                    // Shortcuts never carry a Finder selection, so selection sorts can't run from one.
+                    Ok((Intent::RecentActions | Intent::Undo | Intent::SortSelectionByType | Intent::SortSelectionByMonth, _)) => {
                         return Err(format!("In “{phrase}”, “{c}” can't be part of a shortcut."));
                     }
                     // A lone read-only command runs as if typed. Mixed with

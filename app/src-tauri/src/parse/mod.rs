@@ -39,6 +39,7 @@ mod refusal;
 mod rename;
 pub(crate) use rename::spoken_chars;
 mod rewrite;
+pub(crate) mod selection;
 
 use crate::model::{FileType, Intent, Source};
 use regex::{Captures, Regex};
@@ -257,6 +258,14 @@ fn scoped_subfolders(command: &str) -> Option<String> {
 /// rules saved before the subfolder opt-in read differently.
 pub(crate) fn names_subfolders(text: &str) -> bool {
     mentions_subfolders(&phrase::normalize(text))
+}
+
+pub(crate) fn allows_scoped_reference(normalized: &str) -> bool {
+    refusal::reason(normalized).is_none()
+}
+
+pub(crate) fn canonical_in_scope(text: &str) -> String {
+    rewrite::canonical(text, false)
 }
 
 /// True when unquoted text still names subfolders or recursion.

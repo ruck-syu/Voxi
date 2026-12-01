@@ -1,0 +1,52 @@
+# Selection sort nouns and safety checks without an active selection.
+sort what I picked by type => {"intent":"sort_selection_by_type"}
+could you sort the selected ones into folders by type? => {"intent":"sort_selection_by_type"}
+sort my selection by creation month => {"intent":"sort_selection_by_month"}
+group the highlighted ones by month => {"intent":"sort_selection_by_month"}
+sort "The Selected Ones" by type => {"intent":"sort_by_type","folder":"The Selected Ones"}
+sort these PDFs by type => !
+delete what I picked permanently => !hard
+reveal the first one => !
+
+# The same argument syntax works for a named item and a Finder reference.
+unpack "Field Notes.zip" in Documents => {"intent":"unzip","src":{"kind":"item","name":"Field Notes.zip"},"destination":"Documents"}
+bundle photos in Downloads into a zip called Trip.zip => {"intent":"zip","src":{"kind":"set","folder":"Downloads","filter":{"type":"images"}},"output":"Trip.zip"}
+put report.pdf into Archive => {"intent":"move","src":{"kind":"item","name":"report.pdf"},"to":"Archive"}
+compress sample.txt into a rar => !hard
+pdf from photos in Downloads => {"intent":"images_to_pdf","src":{"kind":"set","folder":"Downloads","filter":{"type":"images"}}}
+save beach.png as one PDF named Day.pdf => {"intent":"images_to_pdf","src":{"kind":"item","name":"beach.png"},"output":"Day.pdf"}
+make beach.png a JPEG => {"intent":"convert_image","src":{"kind":"item","name":"beach.png"},"format":"jpg"}
+re size beach.png 30 pixels => {"intent":"resize_image","src":{"kind":"item","name":"beach.png"},"width":30}
+call notes.txt "meeting notes" => {"intent":"rename","src":{"kind":"item","name":"notes.txt"},"new_name":"meeting notes"}
+prefix notes.txt with "old-" => {"intent":"add_prefix","src":{"kind":"item","name":"notes.txt"},"prefix":"old-"}
+number PNGs in Downloads starting at scan-01 => {"intent":"number","src":{"kind":"set","folder":"Downloads","filter":{"type":"files","ext":["png"]}},"base":"scan-","width":2}
+number PNGs in Downloads starting at scan-04 => !
+copy report.pdf onto Desktop => {"intent":"copy","src":{"kind":"item","name":"report.pdf"},"to":"Desktop"}
+get info on notes.txt => {"intent":"list","src":{"kind":"item","name":"notes.txt"}}
+find notes.txt in Finder => {"intent":"reveal","target":"notes.txt"}
+could you put these into folders by month? => {"intent":"sort_selection_by_month"}
+put the contents of archive.zip in Documents => {"intent":"unzip","src":{"kind":"item","name":"archive.zip"},"destination":"Documents"}
+duplicate report.pdf => {"intent":"duplicate","src":{"kind":"item","name":"report.pdf"}}
+make copies of PNGs in Downloads => {"intent":"copy","src":{"kind":"set","filter":{"type":"files","ext":["png"]}},"to":"Downloads"}
+copy report.pdf here => {"intent":"duplicate","src":{"kind":"item","name":"report.pdf"}}
+how much storage are Documents using => {"intent":"size","folder":"Documents"}
+copy the last two to Desktop => !
+remove these two => !
+make photos in Downloads JPEGs => {"intent":"convert_image","src":{"kind":"set","folder":"Downloads","filter":{"type":"images"}},"format":"jpg"}
+move "Draft 2.txt" Documents => {"intent":"move","src":{"kind":"item","name":"Draft 2.txt"},"to":"Documents"}
+add "old-" to the start of notes.txt => {"intent":"add_prefix","src":{"kind":"item","name":"notes.txt"},"prefix":"old-"}
+put report.pdf into Zip => {"intent":"move","src":{"kind":"item","name":"report.pdf"},"to":"Zip"}
+put report.pdf into PDF => {"intent":"move","src":{"kind":"item","name":"report.pdf"},"to":"PDF"}
+trash what I picked => !
+trash "what I picked" => {"intent":"trash","src":{"kind":"item","name":"what I picked"}}
+trash the first PDF => !
+trash this screenshot => !
+
+# Named ZIP outputs work even without an active Finder selection.
+zip "Trip notes" called backup.zip => {"intent":"zip","src":{"kind":"item","name":"Trip notes"},"output":"backup.zip"}
+zip "Trip notes" named "Week 1.zip" => {"intent":"zip","src":{"kind":"item","name":"Trip notes"},"output":"Week 1.zip"}
+zip "Notes called backup.zip" => {"intent":"zip","src":{"kind":"item","name":"Notes called backup.zip"}}
+zip these called backup.zip => !
+make a zip of the selected folder => !
+zip this folder => !
+zip the first folder => !

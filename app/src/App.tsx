@@ -765,7 +765,7 @@ function CommandView({
           </p>
         )}
         {resultScope && phase.k !== "parsing" && <div className="result-scope" role="status">
-          <span>{resultScope.count} {fromFinder ? (resultScope.count === 1 ? "file" : "files") : "results"} from {resultScope.label}{!fromFinder && resultScope.visible < resultScope.count ? ` · ${resultScope.visible} displayed` : ""}</span>
+          <span>{resultScope.count} {fromFinder ? (resultScope.count === 1 ? "item" : "items") : "results"} from {resultScope.label}{!fromFinder && resultScope.visible < resultScope.count ? ` · ${resultScope.visible} displayed` : ""}</span>
           <button className="link" disabled={phase.k === "running"} onClick={reset}>Clear scope</button>
         </div>}
         {phase.k === "ready" && (fromFinder || selectionNotice) && (
@@ -1185,7 +1185,7 @@ type PlanOutcome = Extract<Outcome, { status: "plan" }>;
 /** The preview's steps. The first page arrives with the plan; "Show more"
  *  loads the rest of the same frozen plan, and the notes view lists only the
  *  steps with a note (a name changed to avoid a clash, say). */
-/** The results label Voxi gives files sent from Finder; matches finder_selection::LABEL. */
+/** The results label Voxi gives items sent from Finder. Matches finder_selection::LABEL. */
 const FINDER_LABEL = "your Finder selection";
 
 const runLabel = (n: number) => `Run ${n} ${n === 1 ? "change" : "changes"}`;

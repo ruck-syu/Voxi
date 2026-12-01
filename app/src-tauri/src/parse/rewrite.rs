@@ -39,7 +39,7 @@ static JUST_NOW: LazyLock<Regex> = re!(r"(?i)\bjust\s+now$");
 /// These are *phrases*: a filename token such as "Permanent Resident Card.pdf"
 /// must stay a literal name, so the caller removes filename tokens first.
 static PERMANENT_PHRASE: LazyLock<Regex> = re!(
-    r"(?i)(?:\bpermanently\b|\bfor\s+(?:good|ever|real)\b|\bforever\b|\birreversibly\b|\birrecoverably\b|\bsecurely\s+erase\b|\b(?:shred|wipe)\s+|\bpermanent\s+(?:delete|deletion|removal|erase|wipe|trash)\b|\b(?:delete|deletion|remove|removal|trash)\b[^.?!]{0,80}\bpermanent\b|\b(?:empty|emty|erase|clear(?:\s+out)?)\s+(?:the\s+|my\s+)?(?:trash|bin|recycle\s+bin)\b|\bwithout\s+(?:the\s+|using\s+(?:the\s+)?)?(?:trash|bin|recycle\s+bin)\b|\b(?:so\s+(?:it|they)\s+(?:can't|cannot|can\s+not|won't|will\s+not)\s+be\s+recovered|can't\s+be\s+recovered)\b)"
+    r"(?i)(?:\bpermanently\b|\bfor\s+(?:good|ever|real)\b|\bforever\b|\birreversibly\b|\birrecoverably\b|\bsecurely\s+erase\b|\b(?:shred|wipe)\s+|\bpermanent\s+(?:delete|deletion|removal|erase|wipe|trash)\b|\b(?:delete|deletion|remove|removal|trash)\b[^.?!]{0,80}\bpermanent\b|\b(?:empty|emty|erase|clear)(?:\s+out)?\s+(?:all\s+(?:of\s+)?)?(?:the\s+|my\s+)?(?:contents?\s+of\s+)?(?:the\s+|my\s+)?(?:trash|bin|recycle\s+bin)\b|\bwithout\s+(?:the\s+|using\s+(?:the\s+)?)?(?:trash|bin|recycle\s+bin)\b|\b(?:so\s+(?:it|they)\s+(?:can't|cannot|can\s+not|won't|will\s+not)\s+be\s+recovered|can't\s+be\s+recovered)\b)"
 );
 /// "erase notes.pdf" is a permanent-delete request, but "erase everything in
 /// Documents" is a supported bulk Trash request (see the corpus). Only an
@@ -172,7 +172,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         // otherwise "put PDFs together" reaches the PDF merge shorthand.
         (r"(?i)^put\s+(.+?)\s+(?:together\s+)?(?:into|as)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+(.+)$", "zip $1 into $2"),
         // "compress X into a zip called Y.zip" -> "compress X into Y.zip"
-        (r"(?i)\s+(?:into|as|to)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+", " into "),
+        (r"(?i)^((?:zip|compress|archive)\s+.+?)\s+(?:into|as|to)\s+(?:a\s+)?zip(?:\s+file)?\s+(?:called|named)\s+", "$1 into "),
+        (r"(?i)^(zip)\s+(.+?)\s+(?:up|together)$", "$1 $2"),
         // "number PDFs as scan-01 and scan-02" -> "number PDFs as scan-01"
         (r"(?i)^(number\s+.+?\s+(?:as|like)\s+\S+?)(?:,\s*|\s+and\s+|\s*,\s*and\s+)\S+.*$", "$1"),
         // "find where report.pdf is" -> "show me where report.pdf is"
@@ -209,7 +210,12 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^zap\s+", "delete "),
         (r"(?i)^(?:toss|chuck|clear\s+out|ditch|dump)\s+(.+?)\s+out\s+of\s+(.+)$", "delete $1 from $2"),
         (r"(?i)^(?:toss|chuck|throw|ditch|dump)\s+(.+?)\s+(?:out|away)$", "delete $1"),
+        (r"(?i)^(?:throw\s+out|get\s+rid\s+of)\s+(.+)$", "delete $1"),
         (r"(?i)^(?:toss|chuck|clear\s+out|ditch)\s+", "delete "),
+        // "empty Old Stuff", "clear these folders": what is inside goes to the
+        // Trash, never the folder. Emptying the Trash itself is refused above.
+        (r"(?i)^(?:empty|emty)(?:\s+out)?\s+(?:all\s+(?:of\s+)?)?(?:the\s+)?(?:contents?\s+of\s+)?", "delete everything in "),
+        (r#"(?i)^clear\s+(.+?\bfolders?|"[^"]+")$"#, "delete everything in $1"),
         (r"(?i)^clean\s+(.+?)\s+up$", "clean up $1"),
         // "what pdfs are in Downloads", "pull up the PDFs in Downloads" -> "list ..."
         (r"(?i)^what\s+(.+?)\s+(?:are|is)\s+(in|on|inside)\s+(.+)$", "list $1 $2 $3"),
@@ -231,6 +237,9 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^(.+?)\s+should\s+be\s+(?:called|named|renamed\s+to)\s+(.+)$", "rename $1 to $2"),
         // "give X the new name Y" -> "rename X to Y" (normalize already dropped "the")
         (r"(?i)^give\s+(.+?)\s+(?:a\s+)?new\s+name\s+(.+)$", "rename $1 to $2"),
+        (r"(?i)^(?:set|change)\s+its\s+name\s+to\s+(.+)$", "rename it to $1"),
+        (r#"(?i)^(?:add|put|place)\s+("[^"]+"|'[^']+'|\S+)\s+(?:at|to)\s+(?:the\s+)?(?:start|beginning)\s+of\s+(.+)$"#, "add prefix $1 to $2"),
+        (r"(?i)^put\s+(?:the\s+)?contents\s+of\s+(.+?)\s+(?:in|into)\s+(.+)$", "unzip $1 into $2"),
         // "put/stick a date in front of X", "stick a date prefix on X"
         (r"(?i)^(?:put|stick|add|place)\s+(?:a\s+)?date(?:\s+prefix)?\s+(?:in\s+front\s+of|on|before|to)\s+(.+)$", "add date prefix to $1"),
         // "put/stick (prefix) 2026- in front of/on X" -> "add prefix 2026- to X"
@@ -240,6 +249,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (r"(?i)^(?:i\s+need\s+)?(?:the\s+)?(?:number|count)\s+of\s+(.+)$", "how many $1"),
         // "make IMG.heic into a jpeg" -> "convert IMG.heic to jpeg"
         (r"(?i)^make\s+(.+?)\s+into\s+(?:a\s+)?(png|jpe?g|webp|heic)\b(.*)$", "convert $1 to $2$3"),
+        (r"(?i)^make\s+(.+?)\s+(png|jpe?g|webp|heic)s$", "convert $1 to $2"),
         // "pull pages 2 to 5 out of report.pdf" -> "extract pages 2 to 5 from report.pdf"
         (r"(?i)^pull\s+(pages?\s+.+?)\s+out\s+of\s+(.+)$", "extract $1 from $2"),
         (r"(?i)\s+and\s+save\s+(?:it\s+|them\s+)?as\s+", " as "),

@@ -183,6 +183,18 @@ impl<'a> Planner<'a> {
     }
 
     pub fn plan(mut self, intent: &Intent, history: &History) -> Result<Planned, Stop> {
+        let folder_notice = if !crate::scope::Snapshot::uses_folders(intent)
+            && let Some((files, notice)) = self.scope.as_ref().and_then(crate::scope::Snapshot::files_only)
+        {
+            if files.summary().count == 0 {
+                return problem(notice);
+            }
+            self.scope = Some(files);
+            self.warnings.push(notice.clone());
+            Some(notice)
+        } else {
+            None
+        };
         if let Some(scope) = &self.scope {
             scope.validate().map_err(Stop::Problem)?;
         }
@@ -190,12 +202,27 @@ impl<'a> Planner<'a> {
         if self.search.control.is_cancelled() {
             return problem("Search cancelled.");
         }
-        let title = match result? {
-            Step::Changes(title) => title,
-            Step::Finished(Planned::Info { title, summary, rows, total, .. })
-                if let search::Completeness::Partial(message) = self.search.completeness() =>
+        let title = match result.map_err(|mut stop| {
+            if let Some(notice) = &folder_notice
+                && let Stop::Problem(message) | Stop::NothingToChange(message) = &mut stop
             {
-                return Ok(Planned::Info { title, summary: format!("{message} Partial results. {summary}"), rows, total, listed: None });
+                *message = format!("{message} {notice}");
+            }
+            stop
+        })? {
+            Step::Changes(title) => title,
+            Step::Finished(Planned::Info { title, mut summary, rows, total, mut listed }) => {
+                if let Some(notice) = &folder_notice {
+                    summary = format!("{summary} {notice}");
+                }
+                if let search::Completeness::Partial(message) = self.search.completeness() {
+                    summary = format!("{message} Partial results. {summary}");
+                    listed = None;
+                }
+                return Ok(Planned::Info { title, summary, rows, total, listed });
+            }
+            Step::Finished(Planned::Direct { action, title }) if let Some(notice) = folder_notice => {
+                return Ok(Planned::Direct { action, title: format!("{title}. {notice}") });
             }
             Step::Finished(done) => return Ok(done),
         };
@@ -273,6 +300,7 @@ impl<'a> Planner<'a> {
             Intent::Chain { commands } => self.chain(commands, history)?,
             Intent::Move { src, to } => self.transfer(src, to, false)?,
             Intent::Copy { src, to } => self.transfer(src, to, true)?,
+            Intent::Duplicate { src } => self.duplicate(src)?,
             Intent::Rename { src, new_name } => self.rename_one(src, new_name)?,
             Intent::AddPrefix { src, prefix } => {
                 let p = prefix.clone();
@@ -292,6 +320,9 @@ impl<'a> Planner<'a> {
             Intent::CreateFolders { names, parent } => self.create_folders(names, parent.as_deref())?.0,
             Intent::SortByType { folder, include_subfolders } => self.sort(folder, true, *include_subfolders)?,
             Intent::SortByMonth { folder, include_subfolders } => self.sort(folder, false, *include_subfolders)?,
+            Intent::SortSelectionByType | Intent::SortSelectionByMonth => {
+                self.sort_selection(matches!(intent, Intent::SortSelectionByType))?
+            }
             Intent::ConvertImage { src, format } => self.convert(src, *format)?,
             Intent::ResizeImage { src, width } => self.resize(src, *width)?,
             Intent::MergePdf { src, output } => self.merge(src, output)?,
@@ -304,6 +335,7 @@ impl<'a> Planner<'a> {
             Intent::List { src } => return self.list(src).map(Step::Finished),
             Intent::Count { src } => return self.count(src).map(Step::Finished),
             Intent::Size { folder } => return self.size(folder).map(Step::Finished),
+            Intent::SizeSelection { src } => return self.size_selection(src).map(Step::Finished),
             Intent::Duplicates { folder } => return self.duplicates(folder).map(Step::Finished),
             Intent::Reveal { target } => {
                 let path = self.resolve_any(target)?;
@@ -900,15 +932,20 @@ impl<'a> Planner<'a> {
                         .transpose()
                         .map_err(Stop::Problem)?;
                     let mut paths = Vec::new();
-                    for path in scope.paths() {
-                        self.check(&path)?;
-                        if boundary.is_none_or(|folder| crate::scope::is_nested_in(&path, folder))
-                            && matches_prepared(&path, filter, self.now, contains.as_ref(), starts.as_ref())
+                    let selection = scope.paths();
+                    let selected = match &filter.result_rows {
+                        Some(rows) => selection.get(rows.clone()).ok_or_else(|| Stop::Problem("The displayed results changed.".into()))?,
+                        None => &selection,
+                    };
+                    for path in selected {
+                        self.check(path)?;
+                        if boundary.is_none_or(|folder| crate::scope::is_nested_in(path, folder))
+                            && matches_prepared(path, filter, self.now, contains.as_ref(), starts.as_ref())
                         {
                             if !read_only && path.parent().is_some_and(|parent| self.in_package(parent)) {
                                 return problem("File sets can't change items inside a macOS package.");
                             }
-                            paths.push(path);
+                            paths.push(path.clone());
                         }
                     }
                     let folder = scope.folder.clone();
@@ -920,6 +957,9 @@ impl<'a> Planner<'a> {
                         nested: 0,
                         skipped_note: String::new(),
                     });
+                }
+                if filter.result_rows.is_some() {
+                    return problem("Select files or run a list command before using result positions.");
                 }
                 let (dirs, label) = self.set_folders(folder.as_deref(), filter, read_only)?;
                 let direct = direct_by_default && !Self::includes_nested_files(folder.as_deref(), filter);
@@ -1210,9 +1250,35 @@ impl<'a> Planner<'a> {
         Ok(format!("{verb}: {} in {label}", count_label(&paths)))
     }
 
+    fn duplicate(&mut self, src: &Source) -> Result<String, Stop> {
+        if self.scope.is_none() {
+            return problem("Select the files you want to duplicate, or name a destination folder.");
+        }
+        let (paths, label) = self.expand_nonempty(src)?;
+        for from in &paths {
+            self.check(from)?;
+            let parent = from
+                .parent()
+                .filter(|parent| self.roots.is_allowed(parent))
+                .ok_or_else(|| Stop::Problem("Choose files inside an allowed folder.".into()))?;
+            let name = file_name(from);
+            let (stem, extension) = split_name(&name);
+            let name = match extension {
+                Some(ext) => format!("{stem} copy.{ext}"),
+                None => format!("{stem} copy"),
+            };
+            let (to, note) = self.target(parent, &name);
+            self.check(&to)?;
+            self.push(Action::Copy { from: from.clone(), to }, note);
+        }
+        Ok(format!("Duplicate {} in {label}", count_label(&paths)))
+    }
+
     fn number(&mut self, src: &Source, base: &str, width: usize) -> Result<String, Stop> {
         let (mut paths, label) = self.expand_nonempty(src)?;
-        paths.sort_by_key(|p| (created(p), file_name(p)));
+        if self.scope.as_ref().is_none_or(|scope| scope.label != crate::scope::FINDER_SELECTION_LABEL) {
+            paths.sort_by_key(|p| (created(p), file_name(p)));
+        }
         for (i, p) in paths.iter().enumerate() {
             self.check(p)?;
             if self.roots.is_root(p) {
@@ -1319,6 +1385,13 @@ impl<'a> Planner<'a> {
         let mut previous = Vec::new();
         let mut previous_folder = None;
         let mut created_targets = HashSet::<PathBuf>::new();
+        // Deletions from places each step names don't feed one another, so a
+        // step with nothing to delete is skipped, as in a shortcut ("empty
+        // these folders" when one is already empty). Other chains stop.
+        let independent_deletes = commands.iter().all(|intent| {
+            matches!(intent, Intent::Trash { src } if !matches!(src, Source::Item { name, folder: None } if name == CHAIN_OUTPUT || name == CHAIN_OUTPUTS))
+        });
+        let mut skipped = Vec::new();
         for (index, intent) in commands.iter().enumerate() {
             if !matches!(
                 intent,
@@ -1401,6 +1474,7 @@ impl<'a> Planner<'a> {
                 }
             }
             let start = self.actions.len();
+            let warnings = self.warnings.len();
             let result = match &bound {
                 Intent::CreateFolders { names, parent } => {
                     let (title, parent) = self.create_folders(names, parent.as_deref())?;
@@ -1418,6 +1492,16 @@ impl<'a> Planner<'a> {
             };
             self.chain_input.clear();
             match result {
+                Err(Stop::NothingToChange(message)) if independent_deletes => {
+                    // The message already carries this step's notes.
+                    self.warnings.truncate(warnings);
+                    skipped.push(format!("Skipped command {}: {message}", index + 1));
+                    #[cfg(test)]
+                    if let Some(ends) = &mut self.chain_action_ends {
+                        ends.push(self.actions.len());
+                    }
+                    continue;
+                }
                 Err(Stop::NothingToChange(message))
                     if matches!(
                         commands.get(index + 1).and_then(Intent::source),
@@ -1472,6 +1556,14 @@ impl<'a> Planner<'a> {
                 })
                 .collect();
         }
+        if !skipped.is_empty() {
+            if self.actions.is_empty() {
+                return Err(Stop::NothingToChange(skipped.join(" ")));
+            }
+            let ran = commands.len() - skipped.len();
+            self.warnings.extend(skipped);
+            return Ok(format!("Run {ran} of {} commands", commands.len()));
+        }
         Ok(format!("Run {} commands", commands.len()))
     }
 
@@ -1512,14 +1604,50 @@ impl<'a> Planner<'a> {
                 plural(nested, "file was", "files were")
             ));
         }
-        let sorted_name = file_name(&dir);
+        let moved = self.sort_files(&paths, Some(&dir), by_type)?;
+        let how = if by_type { "type" } else { "month" };
+        Ok(format!("Sort {moved} {} in {} by {how}", plural(moved, "file", "files"), file_name(&dir)))
+    }
+
+    fn sort_selection(&mut self, by_type: bool) -> Result<String, Stop> {
+        let how = if by_type { "type" } else { "month" };
+        if self.scope.as_ref().is_none_or(|scope| scope.summary().count == 0) {
+            return problem(format!("Select files in Finder and open them in Voxi, or name a folder, such as “sort Downloads by {how}”."));
+        }
+        let src = Source::Set { folder: None, filter: Filter { file_type: Some(FileType::Files), ..Default::default() } };
+        let (paths, _) = self.expand_nonempty(&src)?;
+        let moved = self.sort_files(&paths, None, by_type)?;
+        Ok(format!("Sort {moved} {} by {how}", plural(moved, "selected file", "selected files")))
+    }
+
+    fn sort_files(&mut self, paths: &[PathBuf], folder: Option<&Path>, by_type: bool) -> Result<usize, Stop> {
         let mut left = 0;
         let mut moved = 0;
-        for p in &paths {
+        let mut hidden = 0;
+        let mut already = 0;
+        for p in paths {
             self.check(p)?;
+            // Folder sorts never see these; a Finder selection can include them
+            // when hidden files are shown.
+            if fsx::is_hidden_or_internal(p) {
+                hidden += 1;
+                continue;
+            }
+            let dir = folder.or_else(|| p.parent()).ok_or_else(|| Stop::Problem("The file has no parent folder.".into()))?;
+            let sorted_name = file_name(dir);
             let sub = if by_type {
-                match type_folder(p, &sorted_name) {
-                    Some(s) => s,
+                match type_category(p) {
+                    // A selected file already inside its category folder stays put,
+                    // so sorting twice never nests "Images/Image files/…".
+                    Some((name, alternate))
+                        if folder.is_none()
+                            && !self.roots.is_root(dir)
+                            && (sorted_name.eq_ignore_ascii_case(name) || sorted_name.eq_ignore_ascii_case(alternate)) =>
+                    {
+                        already += 1;
+                        continue;
+                    }
+                    Some((name, alternate)) => category(name, alternate, &sorted_name),
                     None => {
                         left += 1;
                         continue;
@@ -1534,13 +1662,17 @@ impl<'a> Planner<'a> {
                     }
                 }
             };
+            if folder.is_none() && sorted_name == sub {
+                already += 1;
+                continue;
+            }
             let dest = dir.join(&sub);
             // A category folder must never lead (say, through a symlink) into
             // Voxi's trash, a hidden folder or a macOS package.
             if self.in_hidden_tree(&dest) || self.in_package(&dest) {
                 return problem(format!(
                     "“{sub}” in {} leads into a hidden folder or a macOS package, so Voxi won't sort into it.",
-                    file_name(&dir)
+                    sorted_name
                 ));
             }
             if p.parent().is_some_and(|parent| fsx::same_file(parent, &dest)) {
@@ -1554,8 +1686,13 @@ impl<'a> Planner<'a> {
         if left > 0 {
             self.warnings.push(format!("{left} {} with no matching group stay where they are.", plural(left, "file", "files")));
         }
-        let how = if by_type { "type" } else { "month" };
-        Ok(format!("Sort {moved} {} in {} by {how}", plural(moved, "file", "files"), file_name(&dir)))
+        if already > 0 {
+            self.warnings.push(format!("{already} {} already sorted.", plural(already, "file is", "files are")));
+        }
+        if hidden > 0 {
+            self.warnings.push(format!("{hidden} hidden {} left alone.", plural(hidden, "file", "files")));
+        }
+        Ok(moved)
     }
 
     fn convert(&mut self, src: &Source, format: ImageFormat) -> Result<String, Stop> {
@@ -1719,7 +1856,13 @@ impl<'a> Planner<'a> {
             for p in &paths {
                 let default = format!("{}.zip", file_name(p));
                 let (out, note) = self.output_path(output.unwrap_or(&default), p.parent().unwrap(), "zip")?;
-                self.push(Action::Zip { path: p.clone(), output: out.clone() }, note);
+                let action = if self.scope.as_ref().is_some_and(|scope| scope.is_selected_folder(p)) {
+                    // The staging path keeps the top-level folder and refuses links anywhere inside.
+                    Action::ZipMany { paths: vec![p.clone()], output: out.clone() }
+                } else {
+                    Action::Zip { path: p.clone(), output: out.clone() }
+                };
+                self.push(action, note);
                 if paths.len() == 1 {
                     return Ok(format!("Zip {} into {}", file_name(p), file_name(&out)));
                 }
@@ -1840,7 +1983,7 @@ impl<'a> Planner<'a> {
             },
             summary: format!(
                 "{}{}",
-                Self::search_scope_hint(src),
+                if self.scope.is_some() { "" } else { Self::search_scope_hint(src) },
                 if paths.is_empty() {
                     "Nothing matches.".into()
                 } else {
@@ -1869,6 +2012,23 @@ impl<'a> Planner<'a> {
                 skipped_trees_suffix(&skipped_note)
             ),
             rows: paths.iter().take(20).map(|p| self.file_row(p, reads_modified(src))).collect(),
+            total: paths.len(),
+        })
+    }
+
+    fn size_selection(&mut self, src: &Source) -> Result<Planned, Stop> {
+        let ExpandedSource { paths, .. } = self.expand_source(src, Expansion::ReadOnly)?;
+        let mut bytes = 0;
+        for path in &paths {
+            self.check(path)?;
+            bytes +=
+                fs::metadata(path).map_err(|err| Stop::Problem(format!("Couldn't read the size of {} ({err}).", file_name(path))))?.len();
+        }
+        Ok(Planned::Info {
+            listed: None,
+            title: format!("{} in {}", human_size(bytes), count_label(&paths)),
+            summary: "Combined size of the matching files.".into(),
+            rows: paths.iter().take(20).map(|path| self.file_row(path, false)).collect(),
             total: paths.len(),
         })
     }
@@ -2058,16 +2218,18 @@ fn is_screenshot(p: &Path) -> bool {
 /// The category folder a file belongs in. If that name would match the folder
 /// being sorted (case-insensitively) — sorting `~/Documents` would otherwise
 /// create `~/Documents/Documents` — use a short, distinct name instead.
-fn type_folder(p: &Path, sorted_name: &str) -> Option<String> {
+/// The category folder name for a file's type, and the alternate used when the
+/// folder being sorted already has that name.
+fn type_category(p: &Path) -> Option<(&'static str, &'static str)> {
     let e = ext_of(p);
     Some(match e.as_str() {
-        "pdf" => category("PDFs", "PDF files", sorted_name),
-        _ if is_ext(&e, IMAGE_EXTS) => category("Images", "Image files", sorted_name),
-        _ if is_ext(&e, VIDEO_EXTS) => category("Videos", "Video files", sorted_name),
-        _ if is_ext(&e, DOC_EXTS) => category("Documents", "Document files", sorted_name),
-        _ if is_ext(&e, ARCHIVE_EXTS) => category("Archives", "Archive files", sorted_name),
-        _ if is_ext(&e, INSTALLER_EXTS) => category("Installers", "Installer files", sorted_name),
-        _ if is_ext(&e, AUDIO_EXTS) => category("Audio", "Audio files", sorted_name),
+        "pdf" => ("PDFs", "PDF files"),
+        _ if is_ext(&e, IMAGE_EXTS) => ("Images", "Image files"),
+        _ if is_ext(&e, VIDEO_EXTS) => ("Videos", "Video files"),
+        _ if is_ext(&e, DOC_EXTS) => ("Documents", "Document files"),
+        _ if is_ext(&e, ARCHIVE_EXTS) => ("Archives", "Archive files"),
+        _ if is_ext(&e, INSTALLER_EXTS) => ("Installers", "Installer files"),
+        _ if is_ext(&e, AUDIO_EXTS) => ("Audio", "Audio files"),
         _ => return None,
     })
 }
@@ -2162,6 +2324,16 @@ impl<'a> NameNeedle<'a> {
     }
 }
 
+pub(crate) fn matches_file_type(p: &Path, f: &Filter) -> bool {
+    let e = ext_of(p);
+    let type_ok = match f.file_type {
+        None => true,
+        Some(FileType::Screenshots) => is_screenshot(p),
+        Some(t) => t.accepts_ext(&e),
+    };
+    type_ok && f.ext.as_ref().is_none_or(|exts| exts.contains(&e))
+}
+
 fn matches_prepared(
     p: &Path,
     f: &Filter,
@@ -2169,16 +2341,7 @@ fn matches_prepared(
     contains: Option<&NameNeedle<'_>>,
     starts: Option<&NameNeedle<'_>>,
 ) -> bool {
-    let e = ext_of(p);
-    let type_ok = match f.file_type {
-        None => true,
-        Some(FileType::Screenshots) => is_screenshot(p),
-        Some(t) => t.accepts_ext(&e),
-    };
-    if !type_ok {
-        return false;
-    }
-    if f.ext.as_ref().is_some_and(|exts| !exts.contains(&e)) {
+    if !matches_file_type(p, f) {
         return false;
     }
     if contains.is_some() || starts.is_some() {

@@ -1935,8 +1935,9 @@ fn skipped_tree_notes_belong_to_the_step_that_skipped_them() {
     fs::write(docs.join("report.pdf"), b"x").unwrap();
     let first = "delete PDFs in Documents including subfolders";
     let second = "delete PDFs in Pictures including subfolders";
-    assert!(matches!(plan(&h, &format!("{first} then {second}")), Err(Stop::Problem(message))
-        if message.contains("No files match in Pictures") && !message.contains(SKIPPED_TREES_NOTE)));
+    // Independent deletions skip an idle step instead of stopping the chain.
+    assert!(matches!(plan(&h, &format!("{first} then {second}")), Ok(Planned::Steps { warnings, .. })
+        if warnings.iter().any(|w| w.starts_with("Skipped command 2: No files match in Pictures") && !w.contains(SKIPPED_TREES_NOTE))));
 
     let choices = HashMap::new();
     let history = History::load(h.roots.home.join("history.json"));

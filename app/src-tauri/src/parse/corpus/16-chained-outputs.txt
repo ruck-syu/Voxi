@@ -1,4 +1,5 @@
 # Chained command binding and connector regressions.
+create folder in Documents named intern and move "1" to that folder => {"intent":"chain","commands":[{"intent":"create_folders","names":["intern"],"parent":"Documents"},{"intent":"move","src":{"kind":"item","name":"1"},"to":"Documents/intern"}]}
 create a folder called PDFS in Documents and copy a.pdf from Downloads into PDFS => {"intent":"chain","commands":[{"intent":"create_folders","names":["PDFS"],"parent":"Documents"},{"intent":"copy","src":{"kind":"item","name":"a.pdf","folder":"Downloads"},"to":"Documents/PDFS"}]}
 create a folder called PDFS in Documents and move a.pdf from Downloads into PDFS => {"intent":"chain","commands":[{"intent":"create_folders","names":["PDFS"],"parent":"Documents"},{"intent":"move","src":{"kind":"item","name":"a.pdf","folder":"Downloads"},"to":"Documents/PDFS"}]}
 make folder ZIP_Archive in Documents and move all zips from Downloads into ZIP_Archive => {"intent":"chain","commands":[{"intent":"create_folders","names":["ZIP_Archive"],"parent":"Documents"},{"intent":"move","src":{"kind":"set","filter":{"type":"archives"},"folder":"Downloads"},"to":"Documents/ZIP_Archive"}]}

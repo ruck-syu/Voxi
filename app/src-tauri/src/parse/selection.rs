@@ -36,6 +36,35 @@ pub(crate) fn type_noun<'a>(reference: &Captures<'a>) -> Option<&'a str> {
         .find_map(|name| reference.name(name).map(|m| m.as_str()))
 }
 
+pub(crate) fn position<'a>(reference: &Captures<'a>) -> Option<&'a str> {
+    ["ordinal", "number", "index", "hash"]
+        .into_iter()
+        .find_map(|key| reference.name(key))
+        .or_else(|| reference.name("edge").filter(|_| reference.name("count").is_some_and(|count| count.as_str() == "1")))
+        .map(|word| word.as_str())
+}
+
+/// A transfer source can name one displayed row or several joined by "and".
+pub(crate) fn row_references(text: &str) -> Option<Vec<(&str, Option<&str>)>> {
+    static AND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\s+and\s+").unwrap());
+    let rows: Vec<(&str, Option<&str>)> = AND
+        .split(text)
+        .map(|part| {
+            let reference = REFERENCES.captures(part)?;
+            if reference.get(0)?.as_str() != part {
+                return None;
+            }
+            let noun = type_noun(&reference);
+            let folder = noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder") || noun.eq_ignore_ascii_case("folders"));
+            (!folder).then_some((position(&reference)?, noun))
+        })
+        .collect::<Option<_>>()?;
+    // "the first and second pdf" would count "first" in the whole list and
+    // "second" among PDFs. Refuse mixed typed and untyped positions.
+    let typed = rows.iter().filter(|(_, noun)| noun.is_some()).count();
+    (typed == 0 || typed == rows.len()).then_some(rows)
+}
+
 /// Sort only accepts references to the whole selection. Typed or positional
 /// references must never become a folder name or silently broaden the sort.
 pub(crate) fn whole(text: &str) -> bool {

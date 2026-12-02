@@ -978,6 +978,90 @@ fn result_followups_only_change_files_below_the_listed_folder() {
     ));
 }
 
+#[test]
+fn chained_moves_use_numbered_downloads_results() {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = fsx::canonical(home.path());
+    for folder in ["Desktop", "Downloads", "Documents"] {
+        fs::create_dir(home_path.join(folder)).unwrap();
+    }
+    let roots = Roots::new(&home_path, None, &[]);
+    let downloads = roots.downloads();
+    let documents = roots.home.join("Documents");
+    for name in ["a.pdf", "b.txt", "c.zip"] {
+        fs::write(downloads.join(name), b"download").unwrap();
+    }
+    // An out-of-range number must not fall back to a literal filename.
+    fs::write(roots.desktop().join("9"), b"literal").unwrap();
+    let choices = HashMap::new();
+    let history = History::load(roots.home.join("history.json"));
+    let listing = parse("list items in Downloads").unwrap();
+    let Planned::Info { listed: Some(Listed { paths, label, folder }), .. } =
+        Planner::new(&roots, &choices).plan(&listing, &history).unwrap()
+    else {
+        panic!("expected complete list results");
+    };
+    assert_eq!(paths.len(), 3);
+    let snapshot = crate::scope::Snapshot::capture_list(paths.clone(), label, folder).unwrap();
+    let destination = documents.join("intern");
+    for (command, rows) in [
+        ("create folder in Documents named intern and move 1 to that folder", &[1][..]),
+        ("create folder in Documents named intern and move the first one to that folder", &[1][..]),
+        ("create folder in Documents named intern and move number 1 to that folder", &[1][..]),
+        ("create folder in Documents named intern and move 2 and 3 into it", &[2, 3][..]),
+        ("create a folder named intern in Documents and move 1 there", &[1][..]),
+    ] {
+        let (intent, scoped) = crate::scope::prepare(command, Some(&snapshot)).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(scoped, "{command}");
+        let Planned::Steps { actions, .. } =
+            Planner::new(&roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history).unwrap()
+        else {
+            panic!("expected an action plan for {command}");
+        };
+        let mut expected = vec![Action::CreateFolder { path: destination.clone() }];
+        for row in rows {
+            let from = paths[row - 1].clone();
+            expected.push(Action::Move { to: destination.join(from.file_name().unwrap()), from });
+        }
+        assert_eq!(actions, expected, "{command}");
+    }
+    for source in ["9", "2 and 9"] {
+        let command = format!("create folder in Documents named intern and move {source} into it");
+        let (intent, scoped) = crate::scope::prepare(&command, Some(&snapshot)).unwrap();
+        assert!(scoped);
+        assert!(matches!(
+            Planner::new(&roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history),
+            Err(Stop::Problem(message)) if message.contains("position isn't in the displayed results")
+        ));
+    }
+    // A sibling step without a named folder would search the default folders,
+    // not the displayed list, so the whole chain is refused.
+    fs::write(roots.desktop().join("tax.pdf"), b"elsewhere").unwrap();
+    for command in ["move 1 to Documents and delete PDFs", "move 1 to Documents and delete tax.pdf"] {
+        let (intent, scoped) = crate::scope::prepare(command, Some(&snapshot)).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(scoped, "{command}");
+        assert!(
+            matches!(
+                Planner::new(&roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history),
+                Err(Stop::Problem(message)) if message.contains("Clear the previous result list")
+            ),
+            "{command}"
+        );
+    }
+    // "first" untyped and "second pdf" typed would count in different lists.
+    let command = "create folder in Documents named intern and move the first and second pdf into it";
+    if let Ok((intent, _)) = crate::scope::prepare(command, Some(&snapshot))
+        && let Ok(Planned::Steps { actions, .. }) =
+            Planner::new(&roots, &choices).with_scope(Some(snapshot.clone())).plan(&intent, &history)
+    {
+        for action in actions {
+            if let Action::Move { from, .. } = action {
+                assert_eq!(from.extension().and_then(|ext| ext.to_str()), Some("pdf"), "{command} moved {from:?}");
+            }
+        }
+    }
+}
+
 impl MessyMac {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();

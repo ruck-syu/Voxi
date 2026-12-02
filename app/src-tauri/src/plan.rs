@@ -8,7 +8,7 @@ use crate::model::{
     ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, DOC_EXTS, DateField, DayRef, Destination, FileType, Filter, IMAGE_EXTS,
     INSTALLER_EXTS, ImageFormat, InfoRow, Intent, Source, VIDEO_EXTS,
 };
-use crate::parse::{CHAIN_OUTPUT, CHAIN_OUTPUTS};
+use crate::parse::{self, CHAIN_OUTPUT, CHAIN_OUTPUTS, RESULT_ROWS};
 use crate::{pdf, search};
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -898,13 +898,13 @@ impl<'a> Planner<'a> {
         let read_only = expansion == Expansion::ReadOnly;
         let direct_by_default = matches!(expansion, Expansion::DirectChanges | Expansion::Transfer);
         match src {
-            Source::Item { name, folder: None } if name == CHAIN_OUTPUTS => {
+            Source::Item { name, folder: None } if name == CHAIN_OUTPUTS || name.starts_with(RESULT_ROWS) => {
                 if self.chain_input.is_empty() {
                     return problem("Name the files or folders to use, or put this command after a step that produces them.");
                 }
                 Ok(ExpandedSource {
                     paths: self.chain_input.clone(),
-                    label: "the previous command".into(),
+                    label: if name == CHAIN_OUTPUTS { "the previous command" } else { "the displayed results" }.into(),
                     folder: None,
                     nested: 0,
                     skipped_note: String::new(),
@@ -1375,8 +1375,30 @@ impl<'a> Planner<'a> {
     /// Shares reservations and binds explicit output dependencies to concrete
     /// paths. Unbound disk searches still use the conservative stale-list guard.
     fn chain(&mut self, commands: &[Intent], history: &History) -> Result<String, Stop> {
-        if self.scope.is_some() {
-            return problem("Clear the previous result list before chaining commands.");
+        // The validated snapshot is only for row references. Other chain
+        // steps use their ordinary source and destination lookup rules.
+        let result_list = self.scope.take();
+        if let Some(list) = &result_list {
+            // Every step must read from the numbered rows, an earlier step, or
+            // a folder it names. A bare "delete PDFs" would otherwise search
+            // the default folders, not the list the user is looking at.
+            let scoped = |intent: &Intent| match intent.source() {
+                None => true,
+                Some(Source::Item { name, folder }) => {
+                    folder.is_some()
+                        || name == CHAIN_OUTPUT
+                        || name == CHAIN_OUTPUTS
+                        || name.starts_with(RESULT_ROWS)
+                        || Path::new(name).is_absolute()
+                }
+                Some(Source::Set { folder, .. }) => folder.is_some(),
+            };
+            if list.label == crate::scope::FINDER_SELECTION_LABEL
+                || !commands.iter().any(|intent| parse::result_row_source(intent).is_some())
+                || !commands.iter().all(scoped)
+            {
+                return problem("Clear the previous result list before chaining commands.");
+            }
         }
         if !(2..=8).contains(&commands.len()) {
             return problem("Chain between 2 and 8 commands.");
@@ -1446,6 +1468,10 @@ impl<'a> Planner<'a> {
                 _ => {}
             }
             let dependent = !self.chain_input.is_empty();
+            if let Some(rows) = parse::result_row_source(intent) {
+                let list = result_list.as_ref().ok_or_else(|| Stop::Problem("Run a list command before using numbered results.".into()))?;
+                self.chain_input = list.chain_rows(rows).map_err(Stop::Problem)?;
+            }
             let reads_created = match bound.source() {
                 Some(Source::Set { folder: Some(folder), .. }) => self
                     .resolve_folder(folder, Some(&self.roots.desktop()))

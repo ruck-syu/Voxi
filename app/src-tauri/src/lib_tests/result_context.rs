@@ -2742,19 +2742,29 @@ fn finder_selected_folders_are_emptied_into_the_trash_and_can_repeat() {
     let scans = f.home.join("Downloads/Scans");
     let old = f.home.join("Desktop/Old");
     let emptied = [f.write("Downloads/Scans/a.txt"), f.write("Downloads/Scans/b.pdf"), f.write("Desktop/Old/x.png")];
-    let nested = f.write("Downloads/Scans/keep/c.txt");
+    let nested = f.write("Downloads/Scans/keep/deeper/c.txt");
+    let hidden = f.write("Downloads/Scans/.hidden");
+    let empty = scans.join("empty");
+    fs::create_dir(&empty).unwrap();
     let selected_file = f.write("Downloads/report.pdf");
     take_selection(&f.state, vec![scans.clone(), old.clone(), selected_file.clone()]);
-    let Outcome::Plan { id, total, .. } = f.command("empty these folders") else { panic!("expected an empty preview") };
-    assert_eq!(total, 3);
+    let Outcome::Plan { id, total, warnings, .. } = f.command("empty these folders") else { panic!("expected an empty preview") };
+    assert_eq!(total, 6);
+    assert!(warnings.iter().any(|warning| warning.contains("Subfolders and their contents will be moved to the Trash")));
     assert!(emptied.iter().all(|path| path.exists()));
+    assert!(nested.exists() && hidden.exists() && empty.is_dir());
     let done = confirm_input(&f.state, id).unwrap();
     assert!(done.error.is_none() && done.undoable, "{done:?}");
     assert!(emptied.iter().all(|path| !path.exists()));
-    assert!(scans.is_dir() && old.is_dir() && nested.exists() && selected_file.exists());
+    assert!(scans.is_dir() && old.is_dir() && selected_file.exists());
+    assert!(!scans.join("keep").exists() && !hidden.exists() && !empty.exists());
+    assert_eq!(fs::read(f.home.join(".Trash/keep/deeper/c.txt")).unwrap(), b"data");
+    assert!(f.home.join(".Trash/empty").is_dir());
     let Outcome::Plan { id, is_undo: true, .. } = f.command("undo") else { panic!("expected an undo preview") };
     assert!(confirm_input(&f.state, id).unwrap().error.is_none());
     assert!(emptied.iter().all(|path| path.exists()));
+    assert_eq!(fs::read(&nested).unwrap(), b"data");
+    assert!(hidden.exists() && empty.is_dir());
 
     // One selected folder, emptied now and again on every run.
     take_selection(&f.state, vec![scans.clone()]);
@@ -2762,20 +2772,35 @@ fn finder_selected_folders_are_emptied_into_the_trash_and_can_repeat() {
     let Outcome::Plan { id, repeats: Some(_), .. } = outcome else { panic!("{outcome:?}") };
     assert!(confirm_input(&f.state, id).unwrap().error.is_none());
     assert!(!emptied[0].exists() && !emptied[1].exists() && emptied[2].exists());
-    let later = f.write("Downloads/Scans/later.txt");
+    let later = f.write("Downloads/Scans/new folder/later.txt");
     let mut store = scheduler::Store::load(f.home.join("schedules.json"));
     // The saved task names the folder, so a review never binds to a later selection.
-    assert_eq!(store.jobs[0].command, format!("delete everything in \"{}\" everyday", scans.display()));
+    assert_eq!(store.jobs[0].command, format!("delete everything in \"{}\" including subfolders themselves everyday", scans.display()));
     assert!(store.jobs[0].repeat.as_ref().unwrap().command.contains(scans.to_str().unwrap()));
     let review = store.jobs[0].command.clone();
     store.jobs[0].due = chrono::Local::now() - chrono::Duration::days(2);
     *f.state.schedules.lock().unwrap() = store;
     run_due_tasks(&f.state).unwrap();
-    assert!(!later.exists() && scans.is_dir() && nested.exists());
+    assert!(!later.parent().unwrap().exists() && scans.is_dir() && !nested.exists());
     // Reviewing the saved task with another folder selected still means Scans,
     // which is now empty; Old (with x.png) must not be planned.
     take_selection(&f.state, vec![old.clone()]);
     let outcome = f.command(&review);
     assert!(!matches!(outcome, Outcome::Plan { .. }), "{outcome:?}");
     assert!(emptied[2].exists());
+}
+
+#[test]
+fn empty_selected_folder_confirmation_rejects_a_replaced_subfolder() {
+    let f = Fixture::new();
+    let original = f.write("Downloads/Scans/sub/a.txt");
+    let subfolder = original.parent().unwrap();
+    take_selection(&f.state, vec![subfolder.parent().unwrap().into()]);
+    let Outcome::Plan { id, .. } = f.command("empty this folder") else { panic!("expected an empty preview") };
+    let moved = f.home.join("Downloads/saved");
+    fs::rename(subfolder, &moved).unwrap();
+    let replacement = f.write("Downloads/Scans/sub/b.txt");
+    let error = confirm_input(&f.state, id).unwrap_err();
+    assert!(error.contains("changed after the preview"), "{error}");
+    assert!(replacement.exists() && moved.join("a.txt").exists());
 }

@@ -1956,9 +1956,11 @@ fn finder_selected_folders_empty_into_named_steps() {
     let roots = fixture.roots();
     let junk = roots.downloads().join("Scans");
     let old = roots.desktop().join("Old Stuff");
-    fs::create_dir_all(junk.join("keep")).unwrap();
+    fs::create_dir_all(junk.join("keep/deeper")).unwrap();
     fs::create_dir_all(&old).unwrap();
-    for path in [junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep/c.txt"), old.join("x.png"), roots.downloads().join("report.pdf")] {
+    for path in
+        [junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep/deeper/c.txt"), old.join("x.png"), roots.downloads().join("report.pdf")]
+    {
         fs::write(path, b"demo").unwrap();
     }
     let select = |paths: Vec<PathBuf>| {
@@ -1966,7 +1968,7 @@ fn finder_selected_folders_empty_into_named_steps() {
         crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap()
     };
     let both = select(vec![junk.clone(), old.clone(), roots.downloads().join("report.pdf")]);
-    let mut expected = vec![junk.join("a.txt"), junk.join("b.pdf"), old.join("x.png")];
+    let mut expected = vec![junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep"), old.join("x.png")];
     expected.sort();
     for command in [
         "empty these folders",
@@ -1989,6 +1991,8 @@ fn finder_selected_folders_empty_into_named_steps() {
     }
     let steps = crate::scope::empty_selected_folders("delete PDFs in these folders", &both).unwrap().unwrap();
     assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT), [Action::Trash { path: junk.join("b.pdf") }]);
+    let steps = crate::scope::empty_selected_folders("delete files in these folders", &both).unwrap().unwrap();
+    assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT).len(), 3);
     for command in ["empty this folder", "empty these folders in subfolders"] {
         assert!(crate::scope::empty_selected_folders(command, &both).is_err(), "{command}");
     }
@@ -2000,7 +2004,24 @@ fn finder_selected_folders_empty_into_named_steps() {
     assert_eq!(crate::scope::empty_selected_folders("empty these folders", &files).unwrap(), None);
 
     let one = select(vec![junk.clone()]);
+    let overlapping = select(vec![junk.clone(), junk.join("keep")]);
+    assert!(crate::scope::empty_selected_folders("empty these folders", &overlapping).is_err());
+    for command in [
+        "empty this folder but leave the subfolders",
+        "empty this folder except subfolders",
+        "empty this folder, don't touch the sub folders",
+        "empty this folder, keep the subfolders",
+        "empty this folder, only the files",
+    ] {
+        let steps = crate::scope::empty_selected_folders(command, &one).unwrap().unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT), ["a.txt", "b.pdf"].map(|name| Action::Trash { path: junk.join(name) }));
+    }
     let steps = crate::scope::empty_selected_folders("empty this folder", &one).unwrap().unwrap();
+    assert!(matches!(fixture.plan_command(&steps, 2), Err(Stop::SearchIncomplete(_))));
+    let excluded = roots.clone().with_exclusions(&[junk.join("keep/deeper")]);
+    let history = History::load(excluded.home.join("history.json"));
+    let blocked = Planner::new(&excluded, &HashMap::new()).plan(&parse(&steps).unwrap(), &history);
+    assert!(matches!(blocked, Err(Stop::Problem(message)) if message.contains("excluded in Settings")));
     let text = crate::scheduler::with_schedule_of("empty this folder everyday", "empty this folder", &steps).unwrap();
     let (base, when) = crate::scheduler::extract_schedule(&text, chrono::Local::now()).unwrap();
     assert!(when.and_then(|when| when.rule).is_some(), "{text}");

@@ -198,12 +198,13 @@ impl Roots {
         self.allowed.contains(&c) || self.screenshots.as_ref().is_some_and(|s| canonical(s) == c)
     }
 
-    /// True when moving this path would take an allowed root or Screenshots with it.
+    /// True when moving this path would take an allowed root or its configured link with it.
     pub(crate) fn contains_root(&self, p: &Path) -> bool {
         let path = canonical(p);
         let contains = |root: &Path| strip_prefix_ignoring_case(root, &path).is_some();
         self.allowed.iter().any(|root| contains(root))
             || self.screenshots.as_ref().is_some_and(|root| contains(&canonical(root)) || contains(root))
+            || self.configured.values().any(|entry| contains(&entry.parent))
     }
 
     /// Resolves a path for planning or Finder, including configured roots

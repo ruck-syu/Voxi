@@ -310,7 +310,9 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
     }
     let folders: Vec<&Path> = snapshot.entries.iter().filter(|e| !e.removed && e.identity.is_dir).map(|e| e.path.as_path()).collect();
     let normalized = parse::phrase::normalize(command);
-    let (core, mode) = parse::split_empty_mode(&normalized);
+    let stripped = parse::strip_fillers(&normalized, false);
+    let (core, mode) = parse::split_empty_mode(&stripped);
+    let core = if mode.is_some() { core } else { &normalized };
     if folders.is_empty() || !parse::allows_scoped_reference(core) {
         return Ok(None);
     }

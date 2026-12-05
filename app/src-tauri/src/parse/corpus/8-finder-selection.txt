@@ -7,6 +7,8 @@ sort "The Selected Ones" by type => {"intent":"sort_by_type","folder":"The Selec
 sort these PDFs by type => !
 delete what I picked permanently => !hard
 reveal the first one => !
+empty this folder except subfolders asap => !hard
+delete everything in "Downloads/Scans" but keep subfolders => {"intent":"trash","src":{"kind":"set","folder":"Downloads/Scans","filter":{"type":"files","emptyMode":"filesOnly"}}}
 
 # The same argument syntax works for a named item and a Finder reference.
 unpack "Field Notes.zip" in Documents => {"intent":"unzip","src":{"kind":"item","name":"Field Notes.zip"},"destination":"Documents"}

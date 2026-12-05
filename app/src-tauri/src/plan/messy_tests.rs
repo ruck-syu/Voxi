@@ -2025,9 +2025,22 @@ fn finder_selected_folders_empty_into_named_steps() {
         "empty this folder, don't touch the sub folders",
         "empty this folder, keep the subfolders",
         "empty this folder, only the files",
+        "clear out this folder except subfolders asap",
+        "clear this folder except subfolders asap",
+        "clear out this folder, keep subfolders, cheers",
+        "empty this folder except subfolders asap",
     ] {
         let steps = crate::scope::empty_selected_folders(command, &one).unwrap().unwrap_or_else(|| panic!("{command}"));
-        assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT), ["a.txt", "b.pdf"].map(|name| Action::Trash { path: junk.join(name) }));
+        assert_eq!(
+            action_plan(&fixture, &steps, ENTRY_LIMIT),
+            ["a.txt", "b.pdf"].map(|name| Action::Trash { path: junk.join(name) }),
+            "{command}"
+        );
+    }
+    for command in
+        ["empty this folder without confirmation except subfolders asap", "empty this folder except drafts, keep subfolders, cheers"]
+    {
+        assert_eq!(crate::scope::empty_selected_folders(command, &one).unwrap(), None, "{command}");
     }
     let steps = crate::scope::empty_selected_folders("empty this folder", &one).unwrap().unwrap();
     assert!(matches!(fixture.plan_command(&steps, 2), Err(Stop::SearchIncomplete(_))));
@@ -2062,6 +2075,27 @@ fn emptying_a_folder_refuses_to_trash_a_child_containing_a_root() {
     // The screenshot setting can use an alias, and a nested extra root is
     // protected even though its contents are already allowed via Downloads.
     for roots in [Roots::new(home, Some(screenshots), &[]), Roots::new(home, None, &[captures])] {
+        let planned = Planner::new(&roots, &HashMap::new()).plan(&intent, &history);
+        assert!(matches!(planned, Err(Stop::Problem(message)) if message.contains("includes an allowed root folder")));
+    }
+}
+
+#[test]
+fn emptying_a_folder_protects_root_symlinks_configured_through_an_alias() {
+    let fixture = MessyMac::new();
+    let home = &fixture.roots().home;
+    let protected = home.join("Downloads/Scans/Protected");
+    let work = home.join("Work");
+    fs::create_dir_all(&protected).unwrap();
+    fs::create_dir(&work).unwrap();
+    symlink(&work, protected.join("WorkLink")).unwrap();
+    let alias = home.join("Scans alias");
+    symlink(protected.parent().unwrap(), &alias).unwrap();
+    let root_link = alias.join("Protected/WorkLink");
+    let intent = parse("delete everything in Scans including subfolders themselves").unwrap();
+    let history = History::load(home.join("history.json"));
+
+    for roots in [Roots::new(home, None, std::slice::from_ref(&root_link)), Roots::new(home, Some(root_link.clone()), &[])] {
         let planned = Planner::new(&roots, &HashMap::new()).plan(&intent, &history);
         assert!(matches!(planned, Err(Stop::Problem(message)) if message.contains("includes an allowed root folder")));
     }

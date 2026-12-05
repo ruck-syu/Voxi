@@ -1,17 +1,7 @@
 name: Release
 
-# Pull requests run the quality gate. Releases are manual: run this workflow on
-# main (workflow_dispatch). Docs, website and vocabulary-only PRs skip it; website
-# checks run separately.
-# The audits that read docs/testing are #[ignore] tests CI never runs.
+# Releases are manual on main. The app suites are shared with PR checks.
 on:
-  pull_request:
-    paths-ignore:
-      - "website/**"
-      - "docs/**"
-      - "vocab/**"
-      - "**.md"
-      - ".claude/**"
   workflow_dispatch:
     inputs:
       bump:
@@ -38,37 +28,7 @@ env:
 
 jobs:
   quality:
-    runs-on: macos-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-      # Node 22 LTS and stable Rust match the PR gates; npm/Cargo resolution is locked.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - run: npm ci
-      - run: node scripts/check-versions.mjs
-      - run: node --test scripts/*.test.mjs
-      - run: npm run lint
-      - run: npm run test:finder-handoff
-      - run: npm run build
-      - name: Rust tests without model weights
-        working-directory: app/src-tauri
-        run: env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib
-      - name: Rust formatting
-        working-directory: app/src-tauri
-        run: cargo fmt --check
-      - name: Strict Clippy
-        working-directory: app/src-tauri
-        run: cargo clippy --locked --all-targets -- -D warnings
+    uses: ./.github/workflows/quality.yml
 
   # Only a manual run on main releases, and it always releases. The version
   # and notes come from the PR titles merged since the last release tag.
@@ -81,12 +41,13 @@ jobs:
       bump: ${{ steps.plan.outputs.bump }}
       previous_tag: ${{ steps.plan.outputs.previous_tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      - run: node app/scripts/check-versions.mjs
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
@@ -110,15 +71,15 @@ jobs:
         working-directory: app
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: npm ci

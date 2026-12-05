@@ -34,7 +34,7 @@ For every user-reported failure, add a planner test in `app/src-tauri/src/plan/m
 
 ## Testing
 
-Use the `quality` job in `.github/workflows/release.yml` as the reference for CI coverage. Use rustup stable for Cargo (`rustup run stable cargo …`), because Homebrew's `rustc` may come first on PATH and CI uses the latest stable.
+Use `.github/workflows/pr-checks.yml` and its shared app suites in `.github/workflows/quality.yml` as the reference for CI coverage. Use rustup stable for Cargo (`rustup run stable cargo …`), because Homebrew's `rustc` may come first on PATH and CI uses the latest stable.
 
 - Frontend, from `app/`: `npm ci && node scripts/check-versions.mjs && node --test scripts/*.test.mjs && npm run lint && npm run test:finder-handoff && npm run build`
 - Feedback endpoints and checklist folding, from the repo root: `node --test .github/scripts/command-requests.test.mjs`

@@ -16,6 +16,7 @@ if [[ "$notarize" == true ]]; then
   xcrun stapler validate "$app"
   spctl -a -vv --type execute "$app"
 fi
+if [[ "${4:-}" == --verify-only ]]; then exit 0; fi
 
 executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
 smoke_home=$(mktemp -d)
@@ -25,7 +26,7 @@ cleanup() {
     kill -KILL "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  rm -r "$smoke_home"
+  rm -rf -- "$smoke_home"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM

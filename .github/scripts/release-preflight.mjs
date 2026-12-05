@@ -2,16 +2,20 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { compareSemver, latestSemverTag, parseSemver } from '../../app/scripts/next-version.mjs';
 
-function api(endpoint, paginate = false) {
+function api(endpoint, { paginate = false, method = 'GET' } = {}) {
   const path = `repos/${process.env.GITHUB_REPOSITORY}/${endpoint}`;
   try {
-    return JSON.parse(execFileSync('gh', ['api', path, ...(paginate ? ['--paginate', '--slurp'] : [])], {
+    const args = ['api', path, '--method', method];
+    if (paginate) args.push('--paginate', '--slurp');
+    const output = execFileSync('gh', args, {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
-    }));
+    });
+    return method === 'GET' ? JSON.parse(output) : undefined;
   } catch (error) {
-    throw new Error(`GitHub lookup failed for ${endpoint}: ${error.stderr?.trim() || error.message}`);
+    const operation = method === 'GET' ? 'lookup' : method;
+    throw new Error(`GitHub ${operation} failed for ${endpoint}: ${error.stderr?.trim() || error.message}`);
   }
 }
 
@@ -29,6 +33,24 @@ export function checkVersion(tag, refs, releases) {
   }
 }
 
+export function failedChecks(checks, releaseIds) {
+  const latest = new Map();
+  for (const check of checks) {
+    if (check.status !== 'completed' || ['skipped', 'neutral'].includes(check.conclusion)) continue;
+    const runId = check.details_url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1];
+    if (check.app?.slug === 'github-actions' && runId && releaseIds.has(runId)) continue;
+
+    const key = JSON.stringify([check.app?.id, check.name]);
+    const previous = latest.get(key);
+    const completionOrder = Date.parse(check.completed_at) - Date.parse(previous?.completed_at);
+    if (!previous || (completionOrder || check.id - previous.id) > 0) {
+      latest.set(key, check);
+    }
+  }
+  return [...latest.values()].filter(check =>
+    ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(check.conclusion));
+}
+
 function checkCommit() {
   const { GITHUB_REF: ref, GITHUB_SHA: sha, GITHUB_RUN_ID: runId } = process.env;
   if (ref !== 'refs/heads/main') {
@@ -41,14 +63,11 @@ function checkCommit() {
 
   // Both quality jobs test this SHA in this run. Earlier release attempts
   // can fail for signing or publishing reasons unrelated to commit health.
-  const runs = api(`actions/workflows/release.yml/runs?head_sha=${sha}&per_page=100`, true);
+  const runs = api(`actions/workflows/release.yml/runs?head_sha=${sha}&per_page=100`, { paginate: true });
   const releaseIds = new Set([runId, ...runs.flatMap(page => page.workflow_runs.map(run => String(run.id)))]);
-  const pages = api(`commits/${sha}/check-runs?filter=latest&per_page=100`, true);
-  const failures = pages.flatMap(page => page.check_runs).filter(check => {
-    const id = check.details_url?.match(/\/actions\/runs\/(\d+)\/job\//)?.[1];
-    return !(id && releaseIds.has(id)) &&
-      ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(check.conclusion);
-  });
+  // A skipped rerun can share a suite with the last completed result we need.
+  const pages = api(`commits/${sha}/check-runs?filter=all&per_page=100`, { paginate: true });
+  const failures = failedChecks(pages.flatMap(page => page.check_runs), releaseIds);
   if (failures.length) {
     throw new Error(`Commit ${sha} has failed checks: ${failures.map(({ name }) => name).join(', ')}`);
   }
@@ -61,9 +80,15 @@ function main(version, mode) {
 
   // Matching refs returns a successful empty list for a missing tag.
   // An API error (including a 404 for the repository) always stops the run.
-  const refs = api(`git/matching-refs/tags/${tag}?per_page=100`, true).flat();
-  const releases = api('releases?per_page=100', true).flat();
-  checkVersion(tag, refs, releases);
+  const releases = api('releases?per_page=100', { paginate: true }).flat();
+  const refs = api(`git/matching-refs/tags/${tag}?per_page=100`, { paginate: true }).flat();
+  // Only the publish job can see and remove drafts. A tag or published
+  // release with this version must still stop publication.
+  const staleDraft = mode === '--clean-untagged-draft'
+    ? releases.find(release => release.tag_name === tag && release.draft === true)
+    : undefined;
+  checkVersion(tag, refs, releases.filter(release => release !== staleDraft));
+  if (staleDraft) api(`releases/${staleDraft.id}`, { method: 'DELETE' });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

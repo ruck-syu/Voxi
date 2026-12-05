@@ -40,7 +40,7 @@ jobs:
                 app/*.md|crates/*.md|vocab/*.md) continue ;;
               esac
               case "$path" in
-                .github/workflows/*|.github/scripts/release-*) workflows=true ;;
+                .github/workflows/*|.github/scripts/release-*|app/scripts/next-version.mjs) workflows=true ;;
               esac
               case "$path" in
                 app/src-tauri/*|crates/*|vocab/*|app/src/examples.json|app/src/suggestions.json)

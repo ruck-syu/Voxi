@@ -32,10 +32,12 @@ jobs:
           rust=false frontend=false website=false vocab=false scripts=false workflows=false
           # Compare the tested merge commit to its base parent. Treat renames
           # as deletion + addition so both the source and destination count.
+          # Refuse anything but GitHub's two-parent PR merge commit.
+          git rev-parse --verify -q HEAD^2 >/dev/null || { echo "::error::HEAD is not a PR merge commit"; exit 1; }
           git diff --name-only --no-renames -z HEAD^1 HEAD | {
             while IFS= read -r -d '' path; do
               case "$path" in
-                app/*.md|crates/*.md) continue ;;
+                app/*.md|crates/*.md|vocab/*.md) continue ;;
               esac
               case "$path" in
                 .github/workflows/*) workflows=true ;;
@@ -82,7 +84,16 @@ jobs:
       - run: node app/scripts/check-versions.mjs
       - name: Lint workflows
         if: needs.scope.outputs.workflows == 'true'
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
 
   quality:
     needs: scope
@@ -125,4 +136,5 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq 'map_values(.result)' <<< "$RESULTS"
-          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS"
+          jq -e '.scope.result == "success" and .conventions.result == "success"
+            and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS"

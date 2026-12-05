@@ -369,7 +369,7 @@ fn correct_verb(word: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn strip_fillers(s: &str, fix_typos: bool) -> String {
+pub(crate) fn strip_fillers(s: &str, fix_typos: bool) -> String {
     let mut s = super::phrase::map_unquoted(s, |part| MID_FILLER.replace_all(part, " ").to_string());
     s = SPACES.replace_all(s.trim(), " ").to_string();
     loop {

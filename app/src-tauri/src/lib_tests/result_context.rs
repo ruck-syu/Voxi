@@ -1,6 +1,6 @@
 use super::*;
 use plan_model::RoutingMode::{Fallback, Legacy};
-use std::{cell::Cell, fs};
+use std::{cell::Cell, fs, path::Path};
 
 #[path = "finder_selection_bench.rs"]
 mod finder_selection_bench;
@@ -2788,6 +2788,47 @@ fn finder_selected_folders_are_emptied_into_the_trash_and_can_repeat() {
     let outcome = f.command(&review);
     assert!(!matches!(outcome, Outcome::Plan { .. }), "{outcome:?}");
     assert!(emptied[2].exists());
+}
+
+#[test]
+fn daily_emptying_of_a_selected_folder_keeps_subfolders_on_every_run() {
+    for command in ["empty this folder except subfolders everyday", "empty this folder except subfolders every day"] {
+        let f = Fixture::new();
+        let scans = f.home.join("Downloads/Scans");
+        let first = f.write("Downloads/Scans/first.txt");
+        let kept = f.write("Downloads/Scans/original/nested.txt");
+        assert!(take_selection(&f.state, vec![scans.clone()]).1.is_none());
+        let outcome = f.command(command);
+        let Outcome::Plan { id, total: 1, repeats: Some(_), .. } = outcome else { panic!("{command}: {outcome:?}") };
+        let result = confirm_input(&f.state, id).unwrap();
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(!first.exists() && kept.is_file());
+
+        let mut store = scheduler::Store::load(f.home.join("schedules.json"));
+        assert_eq!(store.jobs.len(), 1);
+        let rule = store.jobs[0].repeat.as_ref().unwrap();
+        assert_eq!((rule.every, rule.unit), (1, scheduler::Unit::Days));
+        let saved = parse::parse(&rule.command).unwrap();
+        assert!(
+            matches!(
+                saved,
+                model::Intent::Trash { src: model::Source::Set { folder: Some(folder), filter } }
+                    if Path::new(&folder) == scans && filter.empty_mode == Some(model::EmptyMode::FilesOnly)
+            ),
+            "{command}: {}",
+            rule.command
+        );
+
+        let next = f.write("Downloads/Scans/next.txt");
+        let later = f.write("Downloads/Scans/added/nested.txt");
+        store.jobs[0].due = chrono::Local::now() - chrono::Duration::days(2);
+        *f.state.schedules.lock().unwrap() = store;
+        run_due_tasks(&f.state).unwrap();
+        assert!(!next.exists());
+        assert_eq!(fs::read(f.home.join(".Trash/next.txt")).unwrap(), b"data");
+        assert_eq!(fs::read(later).unwrap(), b"data");
+        assert_eq!(fs::read(kept).unwrap(), b"data");
+    }
 }
 
 #[test]

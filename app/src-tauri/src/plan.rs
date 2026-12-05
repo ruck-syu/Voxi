@@ -48,7 +48,7 @@ fn ambiguous(name: &str, candidates: Vec<PathBuf>, incomplete: bool) -> Stop {
 }
 
 /// Conservative path overlap used by the chain/shortcut dependency guard.
-fn overlaps(a: &Path, b: &Path) -> bool {
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
     // Conservative on case-sensitive volumes too: a preview must not
     // depend on two spellings denoting different filesystem objects.
     let a = PathBuf::from(fsx::canonical(a).to_string_lossy().to_lowercase());
@@ -1971,8 +1971,7 @@ impl<'a> Planner<'a> {
                 return problem(format!("{label} contains a name Voxi can't send to the Trash."));
             }
             self.check(&path)?;
-            let canonical = fsx::canonical(&path);
-            if self.roots.allowed.iter().chain(&self.roots.screenshots).any(|root| root.starts_with(&canonical)) {
+            if self.roots.contains_root(&path) {
                 return problem(format!("Voxi won't remove {} because it includes an allowed root folder.", self.roots.display(&path)));
             }
             paths.push(path);

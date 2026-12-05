@@ -333,9 +333,11 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
         }
         // The canonical wording ("delete everything in …") so the steps chain.
         let (prefix, tail) = (&cleaned[..matched.start()], &cleaned[matched.end()..]);
-        let prefix = if prefix.eq_ignore_ascii_case("clear out ") && tail.is_empty() { "clear " } else { prefix };
-        let marked = parse::canonical_in_scope(&format!("{prefix}\"{MARKER}\"{tail}"));
-        let Some((before, after)) = marked.split_once(&format!("\"{MARKER}\"")) else { continue };
+        let marker = format!("\"{MARKER}\"");
+        let marked = parse::strip_fillers(&format!("{prefix}{marker}{tail}"), false);
+        let marked = if marked.eq_ignore_ascii_case(&format!("clear out {marker}")) { format!("clear {marker}") } else { marked };
+        let marked = parse::canonical_in_scope(&marked);
+        let Some((before, after)) = marked.split_once(&marker) else { continue };
         let Ok(Intent::Trash { src: Source::Set { folder: Some(folder), mut filter } }) = parse::parse(&marked) else { continue };
         if folder != MARKER {
             continue;
@@ -362,7 +364,7 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
             return Err(format!("Voxi can empty up to {MAX_EMPTIED_FOLDERS} folders at once. Select fewer folders."));
         }
         if filter.empty_mode == Some(EmptyMode::All)
-            && folders.iter().any(|folder| folders.iter().any(|other| folder != other && folder.starts_with(other)))
+            && folders.iter().enumerate().any(|(i, folder)| folders[i + 1..].iter().any(|other| crate::plan::overlaps(folder, other)))
         {
             return Err("Select folders that don't contain one another before emptying them together.".into());
         }

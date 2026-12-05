@@ -40,7 +40,7 @@ jobs:
                 app/*.md|crates/*.md|vocab/*.md) continue ;;
               esac
               case "$path" in
-                .github/workflows/*) workflows=true ;;
+                .github/workflows/*|.github/scripts/release-*) workflows=true ;;
               esac
               case "$path" in
                 app/src-tauri/*|crates/*|vocab/*|app/src/examples.json|app/src/suggestions.json)
@@ -94,6 +94,9 @@ jobs:
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
+      - name: Test release preflight
+        if: needs.scope.outputs.workflows == 'true'
+        run: node --test .github/scripts/release-preflight.test.mjs
 
   quality:
     needs: scope

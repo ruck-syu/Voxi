@@ -1,9 +1,14 @@
 name: Release
+run-name: ${{ inputs.dry_run && 'Voxi release dry run' || 'Publish Voxi release' }}
 
 # Releases are manual on main. The app suites are shared with PR checks.
 on:
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Build, sign, and upload workflow artifacts without publishing"
+        type: boolean
+        default: true
       bump:
         description: "Version bump (auto = patch)"
         type: choice
@@ -14,8 +19,7 @@ on:
           - minor
           - major
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -27,45 +31,51 @@ env:
   VOXI_PLAN_MODEL_DIR: ""
 
 jobs:
-  quality:
-    uses: ./.github/workflows/quality.yml
-
-  # Only a manual run on main releases, and it always releases. The version
-  # and notes come from the PR titles merged since the last release tag.
-  changes:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+  preflight:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     outputs:
-      release: ${{ steps.plan.outputs.should_release }}
       version: ${{ steps.plan.outputs.version }}
-      bump: ${{ steps.plan.outputs.bump }}
-      previous_tag: ${{ steps.plan.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: node app/scripts/check-versions.mjs
       - id: plan
+        name: Plan release and verify the commit and version
+        shell: bash
         env:
-          EVENT: ${{ github.event_name }}
           BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --force --tags --quiet origin
-          node app/scripts/next-version.mjs \
-            --event "$EVENT" \
-            --bump "$BUMP" \
-            --github-output "$GITHUB_OUTPUT"
+          VERSION=$(node app/scripts/next-version.mjs --bump "$BUMP" --require-release --json | jq -er .version)
+          node .github/scripts/release-preflight.mjs "$VERSION" --check-commit
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
-  release:
-    needs: [quality, changes]
-    if: needs.changes.outputs.release == 'true'
+  quality:
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/quality.yml
+
+  build:
+    name: Build signed bundles
+    needs: [preflight, quality]
     runs-on: macos-latest
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.assets.outputs.artifact-id }}
+      notarize: ${{ steps.signing.outputs.notarize }}
     defaults:
       run:
         working-directory: app
@@ -74,6 +84,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -84,18 +95,12 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: npm ci
 
-      - name: Assign one release version to all manifests and lockfiles
+      - name: Generate release and updater notes
         id: version
-        # Single source of truth in app/scripts/next-version.mjs. Release tags
-        # only exist once a release is published, so PR runs and failed runs
-        # never use up a version.
         env:
-          EVENT: ${{ github.event_name }}
           BUMP: ${{ inputs.bump }}
         run: |
-          git fetch --force --tags --quiet origin
           node scripts/next-version.mjs \
-            --event "$EVENT" \
             --bump "$BUMP" \
             --require-release \
             --repository "$GITHUB_REPOSITORY" \
@@ -104,8 +109,13 @@ jobs:
             --write-updater-notes "$RUNNER_TEMP/voxi-updater-notes.md"
       - name: Stamp release version across manifests and lockfiles
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          PLANNED_VERSION: ${{ steps.version.outputs.version }}
         run: |
+          if [[ "$VERSION" != "$PLANNED_VERSION" ]]; then
+            echo "::error::Release version changed from $VERSION to $PLANNED_VERSION after preflight"
+            exit 1
+          fi
           node scripts/check-versions.mjs --set "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
@@ -114,6 +124,7 @@ jobs:
       # Self-Signed" identity from VOXI_SIGNING_CERT so macOS keeps folder
       # access across updates, but skip notarization. Partial sets fail.
       - name: Require signing and updater credentials
+        id: signing
         env:
           VOXI_SIGNING_CERT: ${{ secrets.VOXI_SIGNING_CERT }}
           VOXI_SIGNING_CERT_PASSWORD: ${{ secrets.VOXI_SIGNING_CERT_PASSWORD }}
@@ -136,15 +147,17 @@ jobs:
           for name in "${APPLE_NAMES[@]}"; do [[ -n "${!name}" ]] && SET=$((SET + 1)); done
           if (( SET == ${#APPLE_NAMES[@]} )); then
             [[ "$APPLE_SIGNING_IDENTITY" == "Developer ID Application: "*" ($APPLE_TEAM_ID)" ]]
-            echo "NOTARIZE=true" >> "$GITHUB_ENV"
+            NOTARIZE=true
           elif (( SET == 0 )); then
             echo "::warning::No Apple Developer ID secrets; signing with the self-signed identity without notarization. Gatekeeper will warn first-time users."
             APPLE_SIGNING_IDENTITY="Voxi Self-Signed"
-            echo "NOTARIZE=false" >> "$GITHUB_ENV"
+            NOTARIZE=false
           else
             for name in "${APPLE_NAMES[@]}"; do [[ -z "${!name}" ]] && echo "::error::Release secret $name is missing; set all Apple secrets or none"; done
             exit 1
           fi
+          echo "notarize=$NOTARIZE" >> "$GITHUB_OUTPUT"
+          echo "NOTARIZE=$NOTARIZE" >> "$GITHUB_ENV"
           echo "SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
           umask 077
           KC="$RUNNER_TEMP/voxi-signing.keychain-db"
@@ -152,7 +165,7 @@ jobs:
           KC_PASSWORD=$(openssl rand -base64 32)
           echo "::add-mask::$KC_PASSWORD"
           printf '%s' "$VOXI_SIGNING_CERT" | base64 --decode > "$RUNNER_TEMP/voxi-signing.p12"
-          printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/voxi-notary.p8"
+          if [[ "$NOTARIZE" == true ]]; then printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/voxi-notary.p8"; fi
           security create-keychain -p "$KC_PASSWORD" "$KC"
           security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p "$KC_PASSWORD" "$KC"
@@ -164,7 +177,6 @@ jobs:
           if [[ "$SET" -gt 0 ]]; then VALID=-v; else VALID=; fi
           security find-identity $VALID -p codesigning "$KC" | grep -F "\"$APPLE_SIGNING_IDENTITY\""
           rm "$RUNNER_TEMP/voxi-signing.p12"
-          if [[ "$SET" -gt 0 ]]; then echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/voxi-notary.p8" >> "$GITHUB_ENV"; else rm "$RUNNER_TEMP/voxi-notary.p8"; fi
 
       # npm pins tauri-cli 2.12.4 (bundler 2.10.4). Its API-key contract is
       # APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH, verified in:
@@ -182,6 +194,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/voxi-notary.p8
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -191,12 +204,11 @@ jobs:
           node scripts/check-versions.mjs
           npm run tauri -- build --target universal-apple-darwin --bundles app,dmg -- --locked
 
-      - name: Verify signed app, effective entitlements, version, and universal slices
+      - name: Verify signing identity, effective entitlements, and universal slices
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           APP="$CARGO_TARGET_DIR/universal-apple-darwin/release/bundle/macos/Voxi.app"
-          codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -d --verbose=4 "$APP" 2> "$RUNNER_TEMP/voxi-codesign.txt"
           cat "$RUNNER_TEMP/voxi-codesign.txt"
           grep -F "Authority=$SIGNING_IDENTITY" "$RUNNER_TEMP/voxi-codesign.txt"
@@ -209,9 +221,6 @@ jobs:
           data = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'voxi-entitlements.plist').read_bytes()
           assert not data.strip() or not plistlib.loads(data), 'Unexpected effective entitlements; review before publishing'
           app = pathlib.Path(os.environ['CARGO_TARGET_DIR']) / 'universal-apple-darwin/release/bundle/macos/Voxi.app'
-          info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-          assert info['CFBundleShortVersionString'] == os.environ['VERSION']
-          assert info['CFBundleVersion'] == os.environ['VERSION']
           forbidden = {'.gguf', '.safetensors', '.onnx', '.pt', '.pth', '.tflite'}
           for path in app.rglob('*'):
               assert path.suffix.lower() not in forbidden, f'Model file bundled: {path}'
@@ -220,10 +229,6 @@ jobs:
           ARCHS=$(lipo -archs "$APP/Contents/MacOS/voxi")
           echo "$ARCHS"
           [[ " $ARCHS " == *" arm64 "* && " $ARCHS " == *" x86_64 "* ]]
-          if [[ "$NOTARIZE" == true ]]; then
-            xcrun stapler validate "$APP"
-            spctl --assess --type execute --verbose=4 "$APP"
-          fi
 
       - name: Leave distribution DMG unsigned in self-signed mode
         if: env.NOTARIZE != 'true'
@@ -253,11 +258,12 @@ jobs:
           cmp "$MOUNT/Voxi.app/Contents/MacOS/voxi" "$CARGO_TARGET_DIR/universal-apple-darwin/release/bundle/macos/Voxi.app/Contents/MacOS/voxi"
           hdiutil detach "$MOUNT" -quiet
 
-      - name: Notarize, staple, and verify the distribution DMG
+      - name: Notarize and staple the distribution DMG
         if: env.NOTARIZE == 'true'
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/voxi-notary.p8
         run: |
           DMG="$CARGO_TARGET_DIR/universal-apple-darwin/release/bundle/dmg/Voxi_${VERSION}_universal.dmg"
           codesign --verify --strict --verbose=2 "$DMG"
@@ -269,9 +275,6 @@ jobs:
           assert result['status'] == 'Accepted', result
           PY
           xcrun stapler staple "$DMG"
-          xcrun stapler validate "$DMG"
-          codesign --verify --deep --strict --verbose=2 "$DMG"
-          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
 
       - name: Prepare verified release assets and updater manifest
         run: |
@@ -303,18 +306,16 @@ jobs:
             printf '\nThis build is not notarized yet. The first time you open it, macOS will block it: open System Settings → Privacy & Security, scroll down and click Open Anyway next to the Voxi message.\n' >> "$RUNNER_TEMP/voxi-release-notes.md"
           fi
 
-      # This is the first step permitted to create/upload/publish a GitHub release.
-      # Stage as draft so all assets (especially latest.json) exist before visibility.
-      - name: Upload verified assets and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # A failed earlier run can leave an untagged draft with this version.
-          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
-            gh release delete "v$VERSION" --repo "$GITHUB_REPOSITORY" --yes
-          fi
-          gh release create "v$VERSION" "$RUNNER_TEMP/voxi-release/"* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Voxi $VERSION" --notes-file "$RUNNER_TEMP/voxi-release-notes.md" --draft
-          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Upload verified workflow artifacts
+        id: assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voxi-release-v${{ needs.preflight.outputs.version }}
+          path: |
+            ${{ runner.temp }}/voxi-release/
+            ${{ runner.temp }}/voxi-release-notes.md
+          if-no-files-found: error
+          overwrite: true
 
       - name: Remove temporary signing material and restore keychains
         if: always()
@@ -324,8 +325,10 @@ jobs:
           temp = pathlib.Path(os.environ['RUNNER_TEMP'])
           original = temp / 'voxi-original-keychains'
           try:
-              if original.exists():
-                  subprocess.run(['security', 'list-keychains', '-d', 'user', '-s', *shlex.split(original.read_text())], check=True)
+              # An empty list would clear the search list, so keep the current one.
+              keychains = shlex.split(original.read_text()) if original.exists() else []
+              if keychains:
+                  subprocess.run(['security', 'list-keychains', '-d', 'user', '-s', *keychains], check=True)
           finally:
               try:
                   kc = temp / 'voxi-signing.keychain-db'
@@ -335,3 +338,79 @@ jobs:
                   for name in ('voxi-signing.p12', 'voxi-notary.p8', 'voxi-original-keychains'):
                       (temp / name).unlink(missing_ok=True)
           PY
+
+  smoke:
+    name: Smoke-test the release artifact
+    needs: [preflight, build]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+      NOTARIZE: ${{ needs.build.outputs.notarize }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/voxi-smoke
+      - name: Verify release bundles and launch the app from the DMG
+        shell: bash
+        run: |
+          ASSETS="$RUNNER_TEMP/voxi-smoke/voxi-release"
+          DMG="$ASSETS/Voxi_${VERSION}_universal.dmg"
+          [[ "$NOTARIZE" == true || "$NOTARIZE" == false ]]
+          if [[ "$NOTARIZE" == true ]]; then
+            xcrun stapler validate "$DMG"
+            codesign --verify --deep --strict --verbose=2 "$DMG"
+            spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+          elif codesign -dv "$DMG" 2>&1; then
+            # Self-signed releases ship an unsigned DMG (see the build job).
+            echo '::error::Self-signed release DMG must be unsigned'
+            exit 1
+          fi
+
+          UPDATER=$(mktemp -d)
+          tar -xzf "$ASSETS/Voxi.app.tar.gz" -C "$UPDATER"
+          bash .github/scripts/release-smoke.sh "$UPDATER/Voxi.app" "$VERSION" "$NOTARIZE" --verify-only
+
+          MOUNT=$(mktemp -d)
+          trap 'hdiutil detach "$MOUNT" -quiet 2>/dev/null || true; rmdir "$MOUNT" 2>/dev/null || true' EXIT
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT"
+          cmp "$UPDATER/Voxi.app/Contents/MacOS/voxi" "$MOUNT/Voxi.app/Contents/MacOS/voxi"
+          bash .github/scripts/release-smoke.sh "$MOUNT/Voxi.app" "$VERSION" "$NOTARIZE"
+
+  publish:
+    needs: [preflight, build, smoke]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/voxi-publish
+      - name: Recheck version and publish verified assets
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node .github/scripts/release-preflight.mjs "$VERSION" --clean-untagged-draft
+          STAGE="$RUNNER_TEMP/voxi-publish"
+          # gh uploads all assets to a draft before publishing it.
+          gh release create "v$VERSION" "$STAGE/voxi-release/"* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Voxi $VERSION" --notes-file "$STAGE/voxi-release-notes.md" --latest

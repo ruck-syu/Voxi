@@ -95,30 +95,6 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - run: npm ci
 
-      - name: Generate release and updater notes
-        id: version
-        env:
-          BUMP: ${{ inputs.bump }}
-        run: |
-          node scripts/next-version.mjs \
-            --bump "$BUMP" \
-            --require-release \
-            --repository "$GITHUB_REPOSITORY" \
-            --github-output "$GITHUB_OUTPUT" \
-            --write-notes "$RUNNER_TEMP/voxi-release-notes.md" \
-            --write-updater-notes "$RUNNER_TEMP/voxi-updater-notes.md"
-      - name: Stamp release version across manifests and lockfiles
-        env:
-          VERSION: ${{ needs.preflight.outputs.version }}
-          PLANNED_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if [[ "$VERSION" != "$PLANNED_VERSION" ]]; then
-            echo "::error::Release version changed from $VERSION to $PLANNED_VERSION after preflight"
-            exit 1
-          fi
-          node scripts/check-versions.mjs --set "$VERSION"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-
       # Developer ID mode (all APPLE_* secrets set): sign, notarize, staple.
       # Self-signed mode (no APPLE_* secrets): sign with the stable "Voxi
       # Self-Signed" identity from VOXI_SIGNING_CERT so macOS keeps folder
@@ -177,6 +153,31 @@ jobs:
           if [[ "$SET" -gt 0 ]]; then VALID=-v; else VALID=; fi
           security find-identity $VALID -p codesigning "$KC" | grep -F "\"$APPLE_SIGNING_IDENTITY\""
           rm "$RUNNER_TEMP/voxi-signing.p12"
+
+      - name: Generate release and updater notes
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          node scripts/next-version.mjs \
+            --bump "$BUMP" \
+            --require-release \
+            --notarized "$NOTARIZE" \
+            --repository "$GITHUB_REPOSITORY" \
+            --github-output "$GITHUB_OUTPUT" \
+            --write-notes "$RUNNER_TEMP/voxi-release-notes.md" \
+            --write-updater-notes "$RUNNER_TEMP/voxi-updater-notes.md"
+      - name: Stamp release version across manifests and lockfiles
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          PLANNED_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [[ "$VERSION" != "$PLANNED_VERSION" ]]; then
+            echo "::error::Release version changed from $VERSION to $PLANNED_VERSION after preflight"
+            exit 1
+          fi
+          node scripts/check-versions.mjs --set "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       # npm pins tauri-cli 2.12.4 (bundler 2.10.4). Its API-key contract is
       # APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_PATH, verified in:
@@ -302,9 +303,6 @@ jobs:
                       'platforms': {f'darwin-{arch}': {'signature': signature, 'url': url} for arch in ('aarch64', 'x86_64')}}
           (assets / 'latest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PY
-          if [[ "$NOTARIZE" != true ]]; then
-            printf '\nThis build is not notarized yet. The first time you open it, macOS will block it: open System Settings → Privacy & Security, scroll down and click Open Anyway next to the Voxi message.\n' >> "$RUNNER_TEMP/voxi-release-notes.md"
-          fi
 
       - name: Upload verified workflow artifacts
         id: assets

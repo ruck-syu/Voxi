@@ -86,10 +86,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           assets="$RUNNER_TEMP/voxi-vocab"
+          version=$(jq -er '.version' "$assets/vocab.json")
+          printf -v notes 'Voxi handles all downloads and updates for this app-managed vocabulary pack and verifies it with its built-in minisign public key.\n\n**Pack version** %s' "$version"
           if [[ "${VOCAB_RELEASE_EXISTS:-}" == true ]]; then
             gh release upload vocab-latest "$assets/vocab.json.minisig" "$assets/vocab.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit vocab-latest --repo "$GITHUB_REPOSITORY" --notes "$notes"
           else
             gh release create vocab-latest "$assets/vocab.json" "$assets/vocab.json.minisig" \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Voxi vocabulary" \
-              --notes "Signed vocabulary updates for Voxi." --prerelease --latest=false
+              --notes "$notes" --prerelease --latest=false
           fi

@@ -2,7 +2,7 @@
 //! plan. A clause that only misses rule grammar leaves the whole chain to the
 //! model fallback, unless any clause is a hard refusal. Separators inside
 //! quoted names stay literal.
-use super::{ParseFailure, RefusalReason, parse_single_classified, phrase};
+use super::{ParseFailure, RefusalReason, parse_single_classified, phrase, selection};
 use crate::model::{Destination, Intent, Source};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -19,6 +19,8 @@ static CLAUSE_IS_ACTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i)^\s*(?:(?:in|inside|within|under|on|to|into)\s+\S+\s+)?(?P<verb>{ACTIONS})\s+")).unwrap());
 pub(crate) const CHAIN_OUTPUT: &str = "\0chain-output";
 pub(crate) const CHAIN_OUTPUTS: &str = "\0chain-outputs";
+pub(crate) const RESULT_ROWS: &str = "\0chain-result-rows:";
+const PLACEHOLDER: &str = "voxi-chain-output.zip";
 
 const FOLDER_REFERENCE: &str = r"(?:it|that\s+folder|(?:the\s+)?(?:new|created)\s+folder)";
 static DESTINATION_REFERENCE: LazyLock<Regex> =
@@ -112,10 +114,22 @@ fn separators(outside: &str) -> Vec<regex::Captures<'_>> {
     out
 }
 
+fn mark_row_transfer(core: &mut String) -> Option<String> {
+    let (verb, args) = core.split_once(' ')?;
+    if !verb.eq_ignore_ascii_case("move") && !verb.eq_ignore_ascii_case("copy") {
+        return None;
+    }
+    let (from, _) = phrase::split_arguments(args, &["to", "into"])?;
+    selection::row_references(from)?;
+    let marker = format!("{RESULT_ROWS}{from}");
+    let start = core.len() - args.trim_start().len();
+    core.replace_range(start..start + from.len(), PLACEHOLDER);
+    Some(marker)
+}
+
 /// Resolve references in their grammatical roles, then let the ordinary
 /// parser validate the whole clause, including anything following a reference.
-fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Result<Intent, ParseFailure> {
-    const PLACEHOLDER: &str = "voxi-chain-output.zip";
+fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool, with_rows: bool) -> Result<Intent, ParseFailure> {
     let unresolved = || ParseFailure::HardRefusal(RefusalReason::UnresolvedReference);
     let bound_folder = || {
         // A bound path crosses the ordinary parser as a quoted literal.
@@ -153,6 +167,7 @@ fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Re
             core.replace_range(reference.range(), PLACEHOLDER);
         }
     }
+    let rows = with_rows.then(|| mark_row_transfer(&mut core)).flatten();
     let modifier = match subfolders {
         super::Subfolders::None => "",
         super::Subfolders::Any => " including subfolders",
@@ -180,7 +195,10 @@ fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Re
     {
         return Err(ParseFailure::HardRefusal(RefusalReason::InvalidConstraints));
     }
-    if let Some(output) = output {
+    if rows.is_some() && !matches!(intent, Intent::Move { .. } | Intent::Copy { .. }) {
+        return Err(refused());
+    }
+    if let Some(output) = output.or(rows.as_deref()) {
         if !matches!(intent.source(), Some(Source::Item { name, folder: None }) if name == PLACEHOLDER) {
             return Err(unresolved());
         }
@@ -189,7 +207,7 @@ fn resolve_clause(clause: &str, created: Option<&str>, has_previous: bool) -> Re
     Ok(intent)
 }
 
-pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
+pub(super) fn parse(text: &str, with_rows: bool) -> Option<Result<Intent, ParseFailure>> {
     if let Err(failure) = super::check_length(text) {
         return Some(Err(failure));
     }
@@ -233,7 +251,7 @@ pub(super) fn parse(text: &str) -> Option<Result<Intent, ParseFailure>> {
         // a later hard refusal is never masked by an earlier miss.
         let mut missed = false;
         for (clause, ends_file_list) in &expanded {
-            let mut intent = match resolve_clause(clause, created.as_deref(), missed || !commands.is_empty()) {
+            let mut intent = match resolve_clause(clause, created.as_deref(), missed || !commands.is_empty(), with_rows) {
                 Ok(intent) => intent,
                 Err(ParseFailure::GrammarMiss) => {
                     missed = true;

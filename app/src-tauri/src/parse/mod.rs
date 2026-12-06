@@ -25,7 +25,7 @@
 
 mod archives;
 mod chain;
-pub(crate) use chain::{CHAIN_OUTPUT, CHAIN_OUTPUTS};
+pub(crate) use chain::{CHAIN_OUTPUT, CHAIN_OUTPUTS, RESULT_ROWS};
 mod cleanup;
 mod dates;
 mod files;
@@ -171,10 +171,26 @@ pub(crate) fn parse_resolved(text: &str) -> Result<(Intent, Option<String>), Par
 pub(super) fn parse_builtin(text: &str) -> Result<Intent, ParseFailure> {
     check_length(text)?;
     let cleaned = phrase::normalize(text);
-    if let Some(chain) = chain::parse(&cleaned) {
+    if let Some(chain) = chain::parse(&cleaned, false) {
         return chain;
     }
     parse_single_classified(text)
+}
+
+pub(crate) fn parse_result_chain(text: &str) -> Option<Intent> {
+    check_length(text).ok()?;
+    if text.contains(RESULT_ROWS) {
+        return None;
+    }
+    let intent = chain::parse(&phrase::normalize(text), true)?.ok()?;
+    let Intent::Chain { commands } = &intent else { return None };
+    commands.iter().any(|command| result_row_source(command).is_some()).then_some(intent)
+}
+
+pub(crate) fn result_row_source(intent: &Intent) -> Option<&str> {
+    let (Intent::Move { src, .. } | Intent::Copy { src, .. }) = intent else { return None };
+    let Source::Item { name, folder: None } = src else { return None };
+    name.strip_prefix(RESULT_ROWS)
 }
 
 pub(super) fn parse_vocab_output(text: &str) -> Option<Intent> {

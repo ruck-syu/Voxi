@@ -1981,6 +1981,42 @@ fn numbered_rows_and_spoken_numbers_target_the_displayed_order() {
     assert!(matches!(f.command("count files"), Outcome::Info { numbered: false, .. }));
 }
 #[test]
+fn chained_move_previews_a_numbered_row_and_supports_undo() {
+    let f = Fixture::new();
+    for name in ["a.pdf", "b.txt", "c.zip"] {
+        f.write(&format!("Downloads/{name}"));
+    }
+    assert!(matches!(f.command("show items in Downloads"), Outcome::Info { numbered: true, .. }));
+    let source = f.paths()[0].clone();
+    let folder = f.home.join("Documents/intern");
+    let target = folder.join(file_name(&source));
+    let command = "create folder in Documents named intern and move 1 to that folder";
+    assert!(matches!(
+        f.command("create folder in Documents named intern and move 2 and 9 into it"),
+        Outcome::Problem { message } if message.contains("position isn't in the displayed results")
+    ));
+    assert!(f.state.pending.lock().unwrap().is_none());
+    let outcome = f.command(command);
+    let Outcome::Plan { id, total: 2, .. } = outcome else { panic!("{outcome:?}") };
+    assert_eq!(f.actions(), [Action::CreateFolder { path: folder.clone() }, Action::Move { from: source.clone(), to: target.clone() }]);
+    assert!(source.exists());
+    assert!(!folder.exists());
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(target.exists());
+    assert!(!source.exists());
+    let Outcome::Plan { id, .. } = f.command("undo last") else { panic!("expected an undo preview") };
+    assert!(confirm_input(&f.state, id).unwrap().error.is_none());
+    assert!(source.exists());
+    assert!(!folder.exists());
+    f.list();
+    let Outcome::Plan { id, .. } = f.command(command) else { panic!("expected a new move preview") };
+    f.state.result_scope.lock().unwrap().clear();
+    assert!(confirm_input(&f.state, id).unwrap_err().contains("list expired"));
+    assert!(source.exists());
+    assert!(!folder.exists());
+}
+
+#[test]
 fn numeric_destinations_and_filenames_are_not_row_references() {
     let f = Fixture::new();
     f.write("Downloads/4.pdf");

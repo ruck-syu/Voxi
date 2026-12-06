@@ -16,7 +16,7 @@ fn command_byte_budget_rejects_raw_input_before_cleanup() {
         assert_eq!(parse(&text), Err("That command is too long.".into()));
         assert!(!check_length(&text).unwrap_err().allows_fallback());
         assert_eq!(super::parse_single_classified(&text), Err(too_long));
-        assert_eq!(super::chain::parse(&text), Some(Err(too_long)));
+        assert_eq!(super::chain::parse(&text, false), Some(Err(too_long)));
     }
 }
 
@@ -57,7 +57,7 @@ fn chain_byte_budget_is_aggregate_even_with_only_eight_commands() {
     assert!(chain.len() > MAX_COMMAND_BYTES);
     let refused = ParseFailure::HardRefusal(RefusalReason::TooLong);
     assert_eq!(parse_classified(&chain), Err(refused));
-    assert_eq!(super::chain::parse(&chain), Some(Err(refused)));
+    assert_eq!(super::chain::parse(&chain, false), Some(Err(refused)));
 }
 use crate::model::{FileType, Filter, Intent, Source};
 

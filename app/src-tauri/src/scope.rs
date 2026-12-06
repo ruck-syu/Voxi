@@ -4,6 +4,7 @@ use crate::{
     parse::{self, selection::MARKER},
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -224,17 +225,11 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         } else {
             snapshot
         };
-        let (file_type, mut ext) = type_noun.and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None));
-        if type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("zip") || noun.eq_ignore_ascii_case("zips")) {
-            ext = Some(vec!["zip".into()]);
-        }
+        let (file_type, ext) = reference_type(type_noun);
         let plain = matched.as_str().split_whitespace().last().unwrap_or("").to_ascii_lowercase();
         let edge = reference.name("edge");
         let count = reference.name("count").map(|count| count.as_str());
-        let positional = ["ordinal", "number", "index", "hash"]
-            .into_iter()
-            .find_map(|key| reference.name(key))
-            .or_else(|| edge.filter(|_| count == Some("1")));
+        let positional = parse::selection::position(&reference);
         let single = type_noun.is_some_and(|noun| noun.eq_ignore_ascii_case("folder"))
             || reference.name("single").is_some()
             || matches!(plain.as_str(), "it" | "file") && file_type == FileType::Files
@@ -261,7 +256,7 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
             ..Default::default()
         };
         let source = if let Some(word) = positional {
-            let entry = snapshot.position(word.as_str(), type_noun.map(|_| &filter), folder)?;
+            let entry = snapshot.position(word, type_noun.map(|_| &filter), folder)?;
             if only_subfolders && boundary.is_some_and(|folder| !is_nested_in(&entry.path, folder)) {
                 return Err("That file isn't in a subfolder of the listed folder.".into());
             }
@@ -293,6 +288,13 @@ pub fn parse_followup(text: &str, snapshot: &Snapshot) -> Result<Option<Intent>,
         return Ok(Some(intent));
     }
     Ok(None)
+}
+
+fn reference_type(noun: Option<&str>) -> (FileType, Option<Vec<String>>) {
+    if noun.is_some_and(|noun| noun.eq_ignore_ascii_case("zip") || noun.eq_ignore_ascii_case("zips")) {
+        return (FileType::Archives, Some(vec!["zip".into()]));
+    }
+    noun.and_then(parse::phrase::type_word).unwrap_or((FileType::Files, None))
 }
 
 /// Most folders "empty these folders" can name at once: one chain step each.
@@ -418,6 +420,21 @@ fn finder_shorthand(text: &str) -> Option<String> {
 }
 
 impl Snapshot {
+    pub(crate) fn chain_rows(&self, source: &str) -> Result<Vec<PathBuf>, String> {
+        let rows = parse::selection::row_references(source).ok_or("Name the positions of the files in the displayed results.")?;
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+        for (position, noun) in rows {
+            let (file_type, ext) = reference_type(noun);
+            let filter = Filter { file_type: Some(file_type), ext, ..Default::default() };
+            let entry = self.position(position, noun.map(|_| &filter), false)?;
+            if seen.insert(&entry.path) {
+                paths.push(entry.path.clone());
+            }
+        }
+        Ok(paths)
+    }
+
     fn result_rows(&self, last: bool, count: &str) -> Result<std::ops::Range<usize>, String> {
         let visible = self.entries.iter().take(200).filter(|entry| !entry.removed).count();
         let count = count
@@ -497,6 +514,11 @@ pub(crate) fn prepare_parsed(
     snapshot: Option<&Snapshot>,
     parsed: Result<&Intent, parse::ParseFailure>,
 ) -> Result<(Intent, bool), PrepareError> {
+    if snapshot.is_some_and(|snapshot| snapshot.label != FINDER_SELECTION_LABEL)
+        && let Some(intent) = parse::parse_result_chain(text)
+    {
+        return Ok((intent, true));
+    }
     if let Ok(intent @ Intent::Chain { .. }) = parsed {
         if snapshot.is_some() {
             return Err(PrepareError::Problem("Clear the previous result list before chaining commands.".into()));

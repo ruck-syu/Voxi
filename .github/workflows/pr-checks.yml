@@ -1,0 +1,143 @@
+name: PR checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Which checks run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      frontend: ${{ steps.paths.outputs.frontend }}
+      website: ${{ steps.paths.outputs.website }}
+      vocab: ${{ steps.paths.outputs.vocab }}
+      scripts: ${{ steps.paths.outputs.scripts }}
+      workflows: ${{ steps.paths.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        run: |
+          rust=false frontend=false website=false vocab=false scripts=false workflows=false
+          # Compare the tested merge commit to its base parent. Treat renames
+          # as deletion + addition so both the source and destination count.
+          # Refuse anything but GitHub's two-parent PR merge commit.
+          git rev-parse --verify -q HEAD^2 >/dev/null || { echo "::error::HEAD is not a PR merge commit"; exit 1; }
+          git diff --name-only --no-renames -z HEAD^1 HEAD | {
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                app/*.md|crates/*.md|vocab/*.md) continue ;;
+              esac
+              case "$path" in
+                .github/workflows/*|.github/scripts/release-*|app/scripts/next-version.mjs) workflows=true ;;
+              esac
+              case "$path" in
+                app/src-tauri/*|crates/*|vocab/*|app/src/examples.json|app/src/suggestions.json)
+                  rust=true ;;
+              esac
+              case "$path" in
+                app/src-tauri/tauri.conf.json) frontend=true ;;
+                app/src-tauri/*) ;;
+                app/*|website/api/_wrong-result-*|.github/scripts/fixtures/*) frontend=true ;;
+              esac
+              case "$path" in
+                website/*|.github/workflows/website.yml|.github/workflows/command-requests.yml)
+                  website=true ;;
+              esac
+              case "$path" in
+                .github/scripts/*command-requests*|.github/scripts/fixtures/*) scripts=true ;;
+                vocab/*|.github/scripts/check-vocab-version.sh|.github/workflows/vocab.yml)
+                  vocab=true ;;
+              esac
+              case "$path" in
+                .github/workflows/pr-checks.yml) rust=true frontend=true website=true vocab=true ;;
+                .github/workflows/quality.yml|.github/workflows/release.yml) rust=true frontend=true ;;
+                .github/workflows/vocab.yml) rust=true ;;
+              esac
+            done
+            printf '%s\n' "rust=$rust" "frontend=$frontend" "website=$website" \
+              "vocab=$vocab" "scripts=$scripts" "workflows=$workflows"
+          } >> "$GITHUB_OUTPUT"
+
+  conventions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: scope
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: node app/scripts/check-versions.mjs
+      - name: Lint workflows
+        if: needs.scope.outputs.workflows == 'true'
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint"
+      - name: Test release preflight
+        if: needs.scope.outputs.workflows == 'true'
+        run: node --test .github/scripts/release-preflight.test.mjs
+
+  quality:
+    needs: scope
+    if: needs.scope.outputs.rust == 'true' || needs.scope.outputs.frontend == 'true'
+    uses: ./.github/workflows/quality.yml
+    with:
+      rust: ${{ needs.scope.outputs.rust == 'true' }}
+      frontend: ${{ needs.scope.outputs.frontend == 'true' }}
+
+  website:
+    needs: scope
+    if: needs.scope.outputs.website == 'true' || needs.scope.outputs.scripts == 'true'
+    uses: ./.github/workflows/website.yml
+
+  vocab:
+    name: Vocabulary version
+    needs: scope
+    if: needs.scope.outputs.vocab == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/check-vocab-version.sh --pull-request "$GITHUB_SHA"
+
+  gate:
+    name: PR gate
+    needs: [scope, conventions, quality, website, vocab]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require successful or skipped checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq 'map_values(.result)' <<< "$RESULTS"
+          jq -e '.scope.result == "success" and .conventions.result == "success"
+            and all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS"

@@ -5,7 +5,7 @@
 use crate::fsx::{self, Roots, file_name, human_size, split_name, unique_path};
 use crate::history::{Entry, EntryState, History};
 use crate::model::{
-    ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, DOC_EXTS, DateField, DayRef, Destination, FileType, Filter, IMAGE_EXTS,
+    ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, DOC_EXTS, DateField, DayRef, Destination, EmptyMode, FileType, Filter, IMAGE_EXTS,
     INSTALLER_EXTS, ImageFormat, InfoRow, Intent, Source, VIDEO_EXTS,
 };
 use crate::parse::{self, CHAIN_OUTPUT, CHAIN_OUTPUTS, RESULT_ROWS};
@@ -48,7 +48,7 @@ fn ambiguous(name: &str, candidates: Vec<PathBuf>, incomplete: bool) -> Stop {
 }
 
 /// Conservative path overlap used by the chain/shortcut dependency guard.
-fn overlaps(a: &Path, b: &Path) -> bool {
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
     // Conservative on case-sensitive volumes too: a preview must not
     // depend on two spellings denoting different filesystem objects.
     let a = PathBuf::from(fsx::canonical(a).to_string_lossy().to_lowercase());
@@ -1950,12 +1950,12 @@ impl<'a> Planner<'a> {
         {
             // A folder the user named inside Downloads, Desktop and the rest
             // may be emptied; those top-level folders themselves may not.
-            let named_subfolder = match folder.as_deref() {
-                Some(f) => !self.roots.is_root(&self.resolve_folder(f, None)?),
-                None => false,
-            };
-            if !named_subfolder {
+            let named = folder.as_deref().map(|name| self.resolve_folder(name, None)).transpose()?;
+            if named.as_ref().is_none_or(|folder| self.roots.is_root(folder)) {
                 return problem("To be safe, clean-up needs a filter, like “older than 90 days”, “installers”, or “larger than 500 MB”.");
+            }
+            if let (Some(folder), Some(mode)) = (named, filter.empty_mode) {
+                return self.empty_folder(&folder, mode);
             }
         }
         let ExpandedSource { paths, label, nested, skipped_note, .. } = self.expand_source(src, Expansion::DirectChanges)?;
@@ -1975,6 +1975,47 @@ impl<'a> Planner<'a> {
             return Ok(format!("Move {} to the Trash", count_label(&paths)));
         }
         Ok(format!("Move {} from {label} to the Trash", count_label(&paths)))
+    }
+
+    fn empty_folder(&mut self, folder: &Path, mode: EmptyMode) -> Result<String, Stop> {
+        let label = self.roots.display(folder);
+        if self.in_package(folder) || self.in_hidden_tree(folder) || fs::symlink_metadata(folder).is_ok_and(|m| m.is_symlink()) {
+            return problem(format!("Voxi can't empty {label}. Choose an ordinary folder."));
+        }
+        let unreadable = |error| Stop::Problem(format!("Couldn't read {label}: {error}"));
+        let mut paths = Vec::new();
+        for (index, entry) in fs::read_dir(folder).map_err(unreadable)?.enumerate() {
+            if self.search.stopped() || index >= self.search.limit {
+                return Err(Stop::SearchIncomplete(format!("Couldn't read all of {label}. Try a smaller folder.")));
+            }
+            let entry = entry.map_err(unreadable)?;
+            if mode == EmptyMode::FilesOnly && !entry.file_type().map_err(unreadable)?.is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if path.to_str().is_none() {
+                return problem(format!("{label} contains a name Voxi can't send to the Trash."));
+            }
+            self.check(&path)?;
+            if self.roots.contains_root(&path) {
+                return problem(format!("Voxi won't remove {} because it includes an allowed root folder.", self.roots.display(&path)));
+            }
+            paths.push(path);
+        }
+        if paths.is_empty() {
+            return Err(Stop::NothingToChange(format!("No items to move to the Trash in {label}.")));
+        }
+        paths.sort();
+        for path in paths {
+            self.push(Action::Trash { path }, None);
+        }
+        let description = match mode {
+            EmptyMode::All => "Subfolders and their contents will be moved to the Trash",
+            EmptyMode::FilesOnly => "Only top-level files will be moved to the Trash. Subfolders will be kept",
+        };
+        // A chain has its own title, so each folder describes its scope in the preview warnings.
+        self.warnings.push(format!("{label}. {description}."));
+        Ok(format!("Empty {label}"))
     }
 
     // ---- Read-only ---------------------------------------------------------

@@ -1956,9 +1956,11 @@ fn finder_selected_folders_empty_into_named_steps() {
     let roots = fixture.roots();
     let junk = roots.downloads().join("Scans");
     let old = roots.desktop().join("Old Stuff");
-    fs::create_dir_all(junk.join("keep")).unwrap();
+    fs::create_dir_all(junk.join("keep/deeper")).unwrap();
     fs::create_dir_all(&old).unwrap();
-    for path in [junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep/c.txt"), old.join("x.png"), roots.downloads().join("report.pdf")] {
+    for path in
+        [junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep/deeper/c.txt"), old.join("x.png"), roots.downloads().join("report.pdf")]
+    {
         fs::write(path, b"demo").unwrap();
     }
     let select = |paths: Vec<PathBuf>| {
@@ -1966,7 +1968,7 @@ fn finder_selected_folders_empty_into_named_steps() {
         crate::scope::Snapshot::capture(paths, crate::finder_selection::LABEL.into()).unwrap()
     };
     let both = select(vec![junk.clone(), old.clone(), roots.downloads().join("report.pdf")]);
-    let mut expected = vec![junk.join("a.txt"), junk.join("b.pdf"), old.join("x.png")];
+    let mut expected = vec![junk.join("a.txt"), junk.join("b.pdf"), junk.join("keep"), old.join("x.png")];
     expected.sort();
     for command in [
         "empty these folders",
@@ -1989,6 +1991,8 @@ fn finder_selected_folders_empty_into_named_steps() {
     }
     let steps = crate::scope::empty_selected_folders("delete PDFs in these folders", &both).unwrap().unwrap();
     assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT), [Action::Trash { path: junk.join("b.pdf") }]);
+    let steps = crate::scope::empty_selected_folders("delete files in these folders", &both).unwrap().unwrap();
+    assert_eq!(action_plan(&fixture, &steps, ENTRY_LIMIT).len(), 3);
     for command in ["empty this folder", "empty these folders in subfolders"] {
         assert!(crate::scope::empty_selected_folders(command, &both).is_err(), "{command}");
     }
@@ -2000,7 +2004,50 @@ fn finder_selected_folders_empty_into_named_steps() {
     assert_eq!(crate::scope::empty_selected_folders("empty these folders", &files).unwrap(), None);
 
     let one = select(vec![junk.clone()]);
+    let alias = roots.home.join("Work alias");
+    symlink(&junk, &alias).unwrap();
+    for nested in [junk.join("keep"), alias.join("keep")] {
+        let overlapping = crate::scope::Snapshot::capture(vec![junk.clone(), nested], crate::finder_selection::LABEL.into()).unwrap();
+        let error = crate::scope::empty_selected_folders("empty these folders", &overlapping).unwrap_err();
+        assert!(error.contains("contain one another"), "{error}");
+    }
+    for command in ["just clear out this folder", "clear out this folder asap", "real quick clear out this folder"] {
+        let steps = crate::scope::empty_selected_folders(command, &one).unwrap().unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(
+            action_plan(&fixture, &steps, ENTRY_LIMIT),
+            ["a.txt", "b.pdf", "keep"].map(|name| Action::Trash { path: junk.join(name) }),
+            "{command}"
+        );
+    }
+    for command in [
+        "empty this folder but leave the subfolders",
+        "empty this folder except subfolders",
+        "empty this folder, don't touch the sub folders",
+        "empty this folder, keep the subfolders",
+        "empty this folder, only the files",
+        "clear out this folder except subfolders asap",
+        "clear this folder except subfolders asap",
+        "clear out this folder, keep subfolders, cheers",
+        "empty this folder except subfolders asap",
+    ] {
+        let steps = crate::scope::empty_selected_folders(command, &one).unwrap().unwrap_or_else(|| panic!("{command}"));
+        assert_eq!(
+            action_plan(&fixture, &steps, ENTRY_LIMIT),
+            ["a.txt", "b.pdf"].map(|name| Action::Trash { path: junk.join(name) }),
+            "{command}"
+        );
+    }
+    for command in
+        ["empty this folder without confirmation except subfolders asap", "empty this folder except drafts, keep subfolders, cheers"]
+    {
+        assert_eq!(crate::scope::empty_selected_folders(command, &one).unwrap(), None, "{command}");
+    }
     let steps = crate::scope::empty_selected_folders("empty this folder", &one).unwrap().unwrap();
+    assert!(matches!(fixture.plan_command(&steps, 2), Err(Stop::SearchIncomplete(_))));
+    let excluded = roots.clone().with_exclusions(&[junk.join("keep/deeper")]);
+    let history = History::load(excluded.home.join("history.json"));
+    let blocked = Planner::new(&excluded, &HashMap::new()).plan(&parse(&steps).unwrap(), &history);
+    assert!(matches!(blocked, Err(Stop::Problem(message)) if message.contains("excluded in Settings")));
     let text = crate::scheduler::with_schedule_of("empty this folder everyday", "empty this folder", &steps).unwrap();
     let (base, when) = crate::scheduler::extract_schedule(&text, chrono::Local::now()).unwrap();
     assert!(when.and_then(|when| when.rule).is_some(), "{text}");
@@ -2009,6 +2056,74 @@ fn finder_selected_folders_empty_into_named_steps() {
     let downloads = select(vec![roots.downloads().to_path_buf()]);
     let steps = crate::scope::empty_selected_folders("empty this folder", &downloads).unwrap().unwrap();
     assert!(matches!(fixture.plan_command(&steps, ENTRY_LIMIT), Err(Stop::Problem(message)) if message.contains("To be safe")));
+}
+
+#[test]
+fn emptying_a_folder_refuses_to_trash_a_child_containing_a_root() {
+    let fixture = MessyMac::new();
+    let home = &fixture.roots().home;
+    let scans = home.join("Downloads/Scans");
+    let protected = scans.join("Protected");
+    let captures = protected.join("Captures");
+    fs::create_dir_all(&captures).unwrap();
+    let alias = home.join("Capture Parent");
+    symlink(&protected, &alias).unwrap();
+    let screenshots = alias.join("Captures");
+    let intent = parse("delete everything in Scans including subfolders themselves").unwrap();
+    let history = History::load(home.join("history.json"));
+
+    // The screenshot setting can use an alias, and a nested extra root is
+    // protected even though its contents are already allowed via Downloads.
+    for roots in [Roots::new(home, Some(screenshots), &[]), Roots::new(home, None, &[captures])] {
+        let planned = Planner::new(&roots, &HashMap::new()).plan(&intent, &history);
+        assert!(matches!(planned, Err(Stop::Problem(message)) if message.contains("includes an allowed root folder")));
+    }
+}
+
+#[test]
+fn emptying_a_folder_protects_root_symlinks_configured_through_an_alias() {
+    let fixture = MessyMac::new();
+    let home = &fixture.roots().home;
+    let protected = home.join("Downloads/Scans/Protected");
+    let work = home.join("Work");
+    fs::create_dir_all(&protected).unwrap();
+    fs::create_dir(&work).unwrap();
+    symlink(&work, protected.join("WorkLink")).unwrap();
+    let alias = home.join("Scans alias");
+    symlink(protected.parent().unwrap(), &alias).unwrap();
+    let root_link = alias.join("Protected/WorkLink");
+    let intent = parse("delete everything in Scans including subfolders themselves").unwrap();
+    let history = History::load(home.join("history.json"));
+
+    for roots in [Roots::new(home, None, std::slice::from_ref(&root_link)), Roots::new(home, Some(root_link.clone()), &[])] {
+        let planned = Planner::new(&roots, &HashMap::new()).plan(&intent, &history);
+        assert!(matches!(planned, Err(Stop::Problem(message)) if message.contains("includes an allowed root folder")));
+    }
+}
+
+#[test]
+fn recursive_emptying_moves_a_subfolder_with_an_external_link_without_following_it() {
+    let fixture = MessyMac::new();
+    let roots = fixture.roots();
+    let outside = roots.home.join("external.txt");
+    fs::write(&outside, b"outside").unwrap();
+    let scans = roots.downloads().join("Scans");
+    let nested = scans.join("Nested");
+    fs::create_dir_all(&nested).unwrap();
+    symlink(&outside, nested.join("link")).unwrap();
+    let top_link = scans.join("top link");
+    symlink(&outside, &top_link).unwrap();
+    let command = "delete everything in Scans including subfolders themselves";
+    assert!(matches!(fixture.plan_command(command, ENTRY_LIMIT), Err(Stop::Problem(message)) if message.contains("outside the folders")));
+    fs::remove_file(top_link).unwrap();
+
+    let actions = action_plan(&fixture, command, ENTRY_LIMIT);
+    assert_eq!(actions, [Action::Trash { path: nested.clone() }]);
+    let result = crate::exec::run(&actions, roots);
+    assert!(result.terminal.error().is_none(), "{:?}", result.terminal.error());
+    assert!(!nested.exists() && scans.is_dir());
+    assert_eq!(fs::read_link(roots.home.join(".Trash/Nested/link")).unwrap(), outside);
+    assert_eq!(fs::read(outside).unwrap(), b"outside");
 }
 
 #[test]

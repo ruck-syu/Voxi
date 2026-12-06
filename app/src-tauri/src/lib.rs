@@ -102,7 +102,7 @@ impl Pending {
             // different file at the path (edited or replaced) must not be used.
             .find(|(p, at)| {
                 let gone = std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-                !gone && file_stamp(p).as_ref() != Some(at)
+                !gone && file_stamp(p, true).as_ref() != Some(at)
             }) {
             Some((p, _)) => {
                 Err(format!("“{}” changed after the preview. Run the command again to see it as it is now.", fsx::file_name(p)))
@@ -485,14 +485,19 @@ struct FileStamp {
     ino: u64,
 }
 
-fn file_stamp(p: &std::path::Path) -> Option<FileStamp> {
+fn file_stamp(p: &std::path::Path, any_entry: bool) -> Option<FileStamp> {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::symlink_metadata(p).ok().filter(|m| m.is_file())?;
+    let m = std::fs::symlink_metadata(p).ok().filter(|m| any_entry || m.is_file())?;
     Some(FileStamp { modified: m.modified().ok()?, dev: m.dev(), ino: m.ino() })
 }
 
 fn input_times(actions: &[Action]) -> Vec<(PathBuf, FileStamp)> {
-    actions.iter().flat_map(sources).filter_map(|p| Some((p.clone(), file_stamp(p)?))).collect()
+    actions
+        .iter()
+        .flat_map(|action| {
+            sources(action).into_iter().filter_map(|p| Some((p.clone(), file_stamp(p, matches!(action, Action::Trash { .. }))?)))
+        })
+        .collect()
 }
 
 /// What the preview needs to describe any step of a pending plan. Rows are
@@ -1146,10 +1151,9 @@ fn plan_input_routed(
                     .cloned(),
             );
             let id = state.next_plan.fetch_add(1, Ordering::SeqCst);
-            let scope_notice = scoped_snapshot
-                .as_ref()
-                .filter(|scope| scope.label == finder_selection::LABEL)
-                .map(|_| "Using your Finder selection.".to_string());
+            let scope_notice = (scoped_snapshot.as_ref().is_some_and(|scope| scope.label == finder_selection::LABEL)
+                || emptied_selection.is_some())
+            .then(|| "Using your Finder selection.".to_string());
             if use_scope && scope_notice.is_none() {
                 warnings.insert(0, "Using files from the previous searched list.".into());
             }

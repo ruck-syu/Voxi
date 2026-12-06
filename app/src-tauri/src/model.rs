@@ -64,6 +64,13 @@ pub enum DateField {
     Modified,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EmptyMode {
+    All,
+    FilesOnly,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filter {
@@ -104,6 +111,9 @@ pub struct Filter {
     /// named folder's subfolders, leaving those directly in it alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_subfolders: bool,
+    /// Empty a named folder by moving its immediate children to the Trash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_mode: Option<EmptyMode>,
     /// The date the date filters read. None reads the creation date, like
     /// `Created`, but records that the command didn't say which.
     #[serde(skip_serializing_if = "Option::is_none")]

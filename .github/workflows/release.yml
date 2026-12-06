@@ -325,8 +325,10 @@ jobs:
           temp = pathlib.Path(os.environ['RUNNER_TEMP'])
           original = temp / 'voxi-original-keychains'
           try:
-              if original.exists():
-                  subprocess.run(['security', 'list-keychains', '-d', 'user', '-s', *shlex.split(original.read_text())], check=True)
+              # An empty list would clear the search list, so keep the current one.
+              keychains = shlex.split(original.read_text()) if original.exists() else []
+              if keychains:
+                  subprocess.run(['security', 'list-keychains', '-d', 'user', '-s', *keychains], check=True)
           finally:
               try:
                   kc = temp / 'voxi-signing.keychain-db'

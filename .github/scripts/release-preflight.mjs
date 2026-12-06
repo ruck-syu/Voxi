@@ -33,19 +33,28 @@ export function checkVersion(tag, refs, releases) {
   }
 }
 
+const INCONCLUSIVE = ['skipped', 'neutral', 'cancelled', 'stale'];
+
+// Total order by (completion time, id). A missing or unparsable time sorts as
+// newest so an untimed failure can never be hidden by a timed success.
+function newerThan(a, b) {
+  const time = check => Date.parse(check.completed_at) || Infinity;
+  const ta = time(a), tb = time(b);
+  return ta === tb ? a.id > b.id : ta > tb;
+}
+
 export function failedChecks(checks, releaseIds) {
   const latest = new Map();
   for (const check of checks) {
-    if (check.status !== 'completed' || ['skipped', 'neutral'].includes(check.conclusion)) continue;
+    // A skipped, cancelled or stale rerun says nothing about commit health,
+    // so it must not replace an earlier failure.
+    if (check.status !== 'completed' || INCONCLUSIVE.includes(check.conclusion)) continue;
     const runId = check.details_url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1];
     if (check.app?.slug === 'github-actions' && runId && releaseIds.has(runId)) continue;
 
     const key = JSON.stringify([check.app?.id, check.name]);
     const previous = latest.get(key);
-    const completionOrder = Date.parse(check.completed_at) - Date.parse(previous?.completed_at);
-    if (!previous || (completionOrder || check.id - previous.id) > 0) {
-      latest.set(key, check);
-    }
+    if (!previous || newerThan(check, previous)) latest.set(key, check);
   }
   return [...latest.values()].filter(check =>
     ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(check.conclusion));
@@ -73,9 +82,13 @@ function checkCommit() {
   }
 }
 
-function main(version, mode) {
+const MODES = ['--check-commit', '--clean-untagged-draft'];
+
+function main(version, mode, ...extra) {
+  if (extra.length) throw new Error(`Unexpected arguments: ${extra.join(' ')}`);
   const tag = `v${version}`;
   if (parseSemver(tag)?.tag !== tag) throw new Error(`Invalid release version: ${version}`);
+  if (mode !== undefined && !MODES.includes(mode)) throw new Error(`Unknown mode: ${mode}`);
   if (mode === '--check-commit') checkCommit();
 
   // Matching refs returns a successful empty list for a missing tag.

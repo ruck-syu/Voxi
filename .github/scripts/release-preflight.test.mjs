@@ -44,13 +44,30 @@ test('a newer failure blocks preflight and check IDs break timestamp ties', () =
   assert.deepEqual(failedChecks([retried, success], new Set()), [retried]);
   const missingTimestamp = { ...retried, completed_at: null };
   assert.deepEqual(failedChecks([missingTimestamp, success], new Set()), [missingTimestamp]);
+  // Input order must not matter when one run has no timestamp.
+  const timedSuccess = { ...success, id: 9 };
+  for (const order of [[missingTimestamp, timedSuccess, failure], [failure, timedSuccess, missingTimestamp],
+    [timedSuccess, missingTimestamp, failure]]) {
+    assert.deepEqual(failedChecks(order, new Set()), [missingTimestamp]);
+  }
 });
 
-test('skipped, neutral, and unfinished checks do not supersede a completed failure', () => {
+test('rejects an unknown mode or extra arguments before any GitHub call', () => {
+  const script = fileURLToPath(new URL('./release-preflight.mjs', import.meta.url));
+  for (const args of [['1.2.3', '--check-comit'], ['1.2.3', '--check-commit', 'extra']]) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { PATH: '' } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Unknown mode|Unexpected arguments/);
+  }
+});
+
+test('skipped, neutral, cancelled, stale, and unfinished checks do not supersede a completed failure', () => {
   const failure = { ...earlier, conclusion: 'failure' };
   const ignored = [
     { ...later, conclusion: 'skipped' },
     { ...later, conclusion: 'neutral' },
+    { ...later, conclusion: 'cancelled' },
+    { ...later, conclusion: 'stale' },
     { ...later, status: 'in_progress', conclusion: null },
   ];
   assert.deepEqual(failedChecks([failure, ...ignored], new Set()), [failure]);

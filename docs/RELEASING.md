@@ -23,7 +23,7 @@ and both CPU slices, and only then publishes:
 
 - the `.dmg` for new installs,
 - a signed update bundle and `latest.json` for in-app updates, and
-- release notes listing every change since the previous version.
+- release notes highlighting changes to the shipped app since the previous version.
 
 Pull requests that only touch `website/`, `docs/` or `vocab/` skip this workflow.
 
@@ -34,7 +34,15 @@ Pull requests that only touch `website/`, `docs/` or `vocab/` skip this workflow
 - **Automatic bump:** `auto` (the default) always bumps the **patch** version (`0.1.0` → `0.1.1`), whatever the PR titles say.
 - **Manual trigger:** a run on `main` (`workflow_dispatch`) always releases and accepts an optional `bump` input (`auto`, `patch`, `minor`, or `major`). Minor and major releases happen only when you pick them.
 - **Monotonicity & failed runs:** release tags are only created when a release is published, so pull request runs and failed runs never burn a version.
-- **Release notes:** generated once from the PR titles / commits since the previous tag and used for both the GitHub release body and the in-app updater's `latest.json` `notes` field.
+- **Release notes** use PR and commit titles for changes under `app/` or `crates/`.
+  They omit `[skip release]` changes and conventional maintenance types. GitHub
+  notes keep PR numbers and include install, update, and model details. The build
+  passes its notarization status to the generator for the Gatekeeper instructions.
+  The updater's `latest.json` `notes` field contains only the What's new bullets
+  with PR numbers removed.
+
+The Vocabulary workflow publishes the signed pack to the app-managed `vocab-latest`
+prerelease and records the pack version in its notes.
 
 The manifests in the repository stay at `0.0.0`, so a local build is never
 mistaken for a release; only the release job writes the real version via

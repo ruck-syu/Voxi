@@ -1,6 +1,6 @@
 //! Session-local snapshots of complete, ordered list results.
 use crate::{
-    model::{Action, FileType, Filter, Intent, Source},
+    model::{Action, EmptyMode, FileType, Filter, Intent, Source},
     parse::{self, selection::MARKER},
 };
 use std::{
@@ -310,10 +310,13 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
     }
     let folders: Vec<&Path> = snapshot.entries.iter().filter(|e| !e.removed && e.identity.is_dir).map(|e| e.path.as_path()).collect();
     let normalized = parse::phrase::normalize(command);
-    if folders.is_empty() || !parse::allows_scoped_reference(&normalized) {
+    let stripped = parse::strip_fillers(&normalized, false);
+    let (core, mode) = parse::split_empty_mode(&stripped);
+    let core = if mode.is_some() { core } else { &normalized };
+    if folders.is_empty() || !parse::allows_scoped_reference(core) {
         return Ok(None);
     }
-    let (cleaned, subfolders) = parse::split_subfolders(&normalized);
+    let (cleaned, subfolders) = parse::split_subfolders(core);
     let Some(unquoted) = parse::phrase::unquoted_text(&cleaned) else { return Ok(None) };
     for reference in parse::selection::REFERENCES.captures_iter(&unquoted) {
         let matched = reference.get(0).unwrap();
@@ -331,20 +334,41 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
             continue;
         }
         // The canonical wording ("delete everything in …") so the steps chain.
-        let marked = parse::canonical_in_scope(&format!("{}\"{MARKER}\"{}", &cleaned[..matched.start()], &cleaned[matched.end()..]));
-        let Some((before, after)) = marked.split_once(&format!("\"{MARKER}\"")) else { continue };
-        let Ok(Intent::Trash { src: Source::Set { folder: Some(folder), filter } }) = parse::parse(&marked) else { continue };
+        let (prefix, tail) = (&cleaned[..matched.start()], &cleaned[matched.end()..]);
+        let marker = format!("\"{MARKER}\"");
+        let marked = parse::strip_fillers(&format!("{prefix}{marker}{tail}"), false);
+        let marked = if marked.eq_ignore_ascii_case(&format!("clear out {marker}")) { format!("clear {marker}") } else { marked };
+        let marked = parse::canonical_in_scope(&marked);
+        let Some((before, after)) = marked.split_once(&marker) else { continue };
+        let Ok(Intent::Trash { src: Source::Set { folder: Some(folder), mut filter } }) = parse::parse(&marked) else { continue };
         if folder != MARKER {
             continue;
         }
         if subfolders != parse::Subfolders::None || filter.include_subfolders {
-            return Err("Voxi empties only the top level of selected folders. Leave out “subfolders”.".into());
+            return Err("Say “empty these folders” to trash all their contents, or add “keep subfolders” for files only.".into());
         }
+        let suffix = if parse::empties_folder(before) && after.is_empty() {
+            let mode = mode.unwrap_or(EmptyMode::All);
+            filter.empty_mode = Some(mode);
+            match mode {
+                EmptyMode::All => " including subfolders themselves",
+                EmptyMode::FilesOnly => " but keep subfolders",
+            }
+        } else if mode.is_some() {
+            return Err("Use “keep subfolders” with an empty-folder command.".into());
+        } else {
+            ""
+        };
         if (reference.name("single").is_some() || noun.as_deref() == Some("folder")) && folders.len() != 1 {
             return Err("Select one folder in Finder, or say “empty these folders”.".into());
         }
         if folders.len() > MAX_EMPTIED_FOLDERS {
             return Err(format!("Voxi can empty up to {MAX_EMPTIED_FOLDERS} folders at once. Select fewer folders."));
+        }
+        if filter.empty_mode == Some(EmptyMode::All)
+            && folders.iter().enumerate().any(|(i, folder)| folders[i + 1..].iter().any(|other| crate::plan::overlaps(folder, other)))
+        {
+            return Err("Select folders that don't contain one another before emptying them together.".into());
         }
         let unnamed = |folder: &Path| {
             format!("Voxi can't empty “{}” from a Finder selection. Name the folder in the command instead.", folder.display())
@@ -357,7 +381,7 @@ pub(crate) fn empty_selected_folders(command: &str, snapshot: &Snapshot) -> Resu
                 .to_str()
                 .filter(|path| !path.contains('"') && path.trim() == *path && !path.ends_with('/'))
                 .ok_or_else(|| unnamed(folder))?;
-            steps.push(format!("{before}\"{path}\"{after}"));
+            steps.push(format!("{before}\"{path}\"{after}{suffix}"));
             expected.push(Intent::Trash { src: Source::Set { folder: Some(path.into()), filter: filter.clone() } });
         }
         let steps = steps.join(" then ");

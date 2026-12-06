@@ -1,5 +1,33 @@
 [
   {
+    "name": "empty-selected-folder-and-subfolders",
+    "cause": "trash",
+    "files": ["Downloads/Scans/a.txt", "Downloads/Scans/sub/deep/b.txt"],
+    "selected": ["Downloads/Scans"],
+    "command": ["empty this folder", "clear this folder", "clear out this folder", "empty the selected folder"],
+    "command_notice": "Subfolders and their contents will be moved to the Trash",
+    "expect": {
+      "plan": [["trash", "a.txt", "→ Trash"], ["trash", "sub", "→ Trash"]],
+      "remove": ["Downloads/Scans/a.txt", "Downloads/Scans/sub", "Downloads/Scans/sub/deep", "Downloads/Scans/sub/deep/b.txt"],
+      "add": {".Trash/a.txt":{"from":"Downloads/Scans/a.txt"}, ".Trash/sub":"directory", ".Trash/sub/deep":"directory", ".Trash/sub/deep/b.txt":{"from":"Downloads/Scans/sub/deep/b.txt"}}
+    }
+  },
+  {
+    "name": "empty-selected-folder-and-keep-subfolders",
+    "cause": "trash",
+    "files": ["Downloads/Scans/a.txt", "Downloads/Scans/sub/deep/b.txt"],
+    "selected": ["Downloads/Scans"],
+    "command": [
+      "empty this folder but leave the subfolders",
+      "empty this folder except subfolders",
+      "empty this folder, don't touch the sub folders",
+      "clear out this folder, keep the subfolders",
+      "empty this folder, only the files"
+    ],
+    "command_notice": "Subfolders will be kept",
+    "expect": {"plan":[["trash","a.txt","→ Trash"]],"remove":["Downloads/Scans/a.txt"],"add":{".Trash/a.txt":{"from":"Downloads/Scans/a.txt"}}}
+  },
+  {
     "name": "zip-selected-documents",
     "cause": "archives",
     "files": ["Downloads/Trip/trip notes.txt","Downloads/Trip/ticket.pdf","Downloads/Trip/spare.pdf"],

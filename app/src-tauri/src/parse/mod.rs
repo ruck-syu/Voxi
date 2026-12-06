@@ -41,7 +41,7 @@ pub(crate) use rename::spoken_chars;
 mod rewrite;
 pub(crate) mod selection;
 
-use crate::model::{FileType, Intent, Source};
+use crate::model::{EmptyMode, FileType, Filter, Intent, Source};
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -248,7 +248,10 @@ fn scoped_subfolders(command: &str) -> Option<String> {
         return None;
     }
     let folder = SCOPED.captures(&syntax)?.name("folder")?;
-    if phrase::starts_with_non_name_word(folder.as_str()) || phrase::bad_destination(&source[folder.range()]) {
+    if split_empty_mode(source).1.is_some()
+        || phrase::starts_with_non_name_word(folder.as_str())
+        || phrase::bad_destination(&source[folder.range()])
+    {
         return None;
     }
     Some(format!("{verb} {}{}", &source[..folder.end()], &rest[source.len()..]))
@@ -268,15 +271,54 @@ pub(crate) fn canonical_in_scope(text: &str) -> String {
     rewrite::canonical(text, false)
 }
 
+pub(crate) use rewrite::strip_fillers;
+
 /// True when unquoted text still names subfolders or recursion.
 fn mentions_subfolders(normalized: &str) -> bool {
     phrase::unquoted_text(normalized).is_none_or(|u| SUBFOLDER_WORD.is_match(&u))
+}
+
+/// A trailing modifier selects what to trash when emptying a folder.
+pub(crate) fn split_empty_mode(text: &str) -> (&str, Option<EmptyMode>) {
+    static MODIFIER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\s*,)?\s+(?:(?P<all>including\s+sub-?\s?folders\s+themselves)|",
+            r"(?:but\s+)?(?:(?:leave|keep|don't\s+touch|do\s+not\s+touch|except(?:\s+for)?)\s+",
+            r"(?:its\s+|their\s+)?sub-?\s?folders(?:\s+(?:alone|intact|untouched))?|only\s+files))$"
+        ))
+        .unwrap()
+    });
+    let Some(outside) = phrase::syntax_text(text) else { return (text, None) };
+    let Some(caps) = MODIFIER.captures(&outside) else { return (text, None) };
+    let mode = if caps.name("all").is_some() { EmptyMode::All } else { EmptyMode::FilesOnly };
+    (&text[..caps.get(0).unwrap().start()], Some(mode))
+}
+
+pub(crate) fn empties_folder(canonical: &str) -> bool {
+    canonical
+        .to_ascii_lowercase()
+        .split_once(' ')
+        .is_some_and(|(verb, rest)| matches!(verb, "delete" | "trash" | "remove") && rest.starts_with("everything in "))
 }
 
 fn parse_single_classified(text: &str) -> Result<Intent, ParseFailure> {
     // Also bound synthesized chain clauses before their normalization.
     check_length(text)?;
     let cleaned = phrase::normalize(text);
+    if let (core, Some(mode)) = split_empty_mode(&cleaned)
+        && empties_folder(&canonical_in_scope(core))
+    {
+        match parse_plain(core) {
+            Ok(Intent::Trash { src: Source::Set { folder: Some(folder), mut filter } })
+                if !mentions_subfolders(core) && filter == (Filter { file_type: Some(FileType::Files), ..Default::default() }) =>
+            {
+                filter.empty_mode = Some(mode);
+                return Ok(Intent::Trash { src: Source::Set { folder: Some(folder), filter } });
+            }
+            Err(error @ ParseFailure::HardRefusal(_)) => return Err(error),
+            _ => return Err(ParseFailure::HardRefusal(RefusalReason::UnsupportedFilter)),
+        }
+    }
     let (core, opt_in) = split_subfolders(&cleaned);
     if opt_in == Subfolders::None && !mentions_subfolders(&core) {
         return parse_plain(text);

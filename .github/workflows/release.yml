@@ -368,6 +368,10 @@ jobs:
             xcrun stapler validate "$DMG"
             codesign --verify --deep --strict --verbose=2 "$DMG"
             spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+          elif codesign -dv "$DMG" 2>&1; then
+            # Self-signed releases ship an unsigned DMG (see the build job).
+            echo '::error::Self-signed release DMG must be unsigned'
+            exit 1
           fi
 
           UPDATER=$(mktemp -d)

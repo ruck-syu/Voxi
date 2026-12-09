@@ -888,7 +888,8 @@ fn filters_consistent(f: &Filter) -> bool {
 
 const EXT_WORDS: &[&str] = &[
     "heic", "heif", "png", "jpg", "jpeg", "gif", "webp", "tiff", "svg", "mov", "mp4", "csv", "txt", "docx", "doc", "xlsx", "pptx", "key",
-    "pages", "numbers", "md", "rtf", "mp3", "wav", "dmg", "pkg", "mkv", "avi", "m4v", "webm", "psd", "flac", "m4a", "stl",
+    "pages", "numbers", "md", "rtf", "mp3", "wav", "dmg", "pkg", "mkv", "avi", "m4v", "webm", "psd", "flac", "m4a", "stl", "json", "html",
+    "htm", "xml", "css", "js",
 ];
 
 /// Maps the head of a subject phrase ("screenshots", "HEIC images", "files")
@@ -942,6 +943,7 @@ pub fn type_word(head: &str) -> Option<(FileType, Option<Vec<String>>)> {
             let exts = match *single {
                 "jpg" | "jpeg" => vec!["jpg".into(), "jpeg".into()],
                 "heic" | "heif" => vec!["heic".into(), "heif".into()],
+                "html" | "htm" => vec!["html".into(), "htm".into()],
                 other => vec![other.to_string()],
             };
             return Some((FileType::Files, Some(exts)));

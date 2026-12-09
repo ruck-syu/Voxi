@@ -26,3 +26,7 @@ mvoe PDFs in Downloads to Archive including uh subfolders => !hard
 ferry PDFs from Downloads to Archive including subfolders => !hard
 delete PDFs in Subfolders => !hard
 create a folder named Backup and copy PDFs from Downloads into it including subfolders => {"intent":"chain","commands":[{"intent":"create_folders","names":["Backup"]},{"intent":"copy","src":{"kind":"set","folder":"Downloads","filter":{"type":"pdfs","includeSubfolders":true}},"to":"Desktop/Backup"}]}
+
+# JSON and HTML files are named by extension
+move json files from Downloads to Desktop => {"intent":"move","src":{"kind":"set","folder":"Downloads","filter":{"type":"files","ext":["json"]}},"to":"Desktop"}
+move the html files in Downloads to Documents => {"intent":"move","src":{"kind":"set","folder":"Downloads","filter":{"type":"files","ext":["html","htm"]}},"to":"Documents"}

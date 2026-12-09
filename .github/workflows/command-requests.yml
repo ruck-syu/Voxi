@@ -7,8 +7,8 @@ on:
     types: [created]
   workflow_dispatch:
   schedule:
-    # Safety net for anything a failed run left queued.
-    - cron: "17 */6 * * *"
+    # Daily safety net for anything a failed run left queued.
+    - cron: "17 9 * * *"
 
 permissions:
   contents: read

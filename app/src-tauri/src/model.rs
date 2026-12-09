@@ -29,6 +29,12 @@ pub const DOC_EXTS: &[&str] =
 pub const ARCHIVE_EXTS: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"];
 pub const INSTALLER_EXTS: &[&str] = &["dmg", "pkg", "mpkg"];
 pub const AUDIO_EXTS: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "aiff", "ogg"];
+/// Web pages, data and source files. Only "sort by type" groups these; they are
+/// not a spoken type of their own.
+pub const CODE_EXTS: &[&str] = &[
+    "html", "htm", "css", "js", "mjs", "ts", "tsx", "jsx", "json", "xml", "yaml", "yml", "toml", "py", "rb", "sh", "swift", "rs", "go",
+    "java", "c", "h", "cpp", "sql", "ipynb",
+];
 
 impl FileType {
     /// Whether a file with this extension is of this type. Screenshots count as

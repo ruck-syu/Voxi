@@ -197,6 +197,22 @@ fn demo_sort_scopes_lookup_away_from_unreadable_pictures() {
 }
 
 #[test]
+fn sort_by_type_groups_json_and_html_files() {
+    let fixture = MessyMac::new();
+    let dl = fixture.roots().downloads();
+    for name in ["data.json", "page.html", "old.htm", "notes.pdf"] {
+        fs::write(dl.join(name), b"x").unwrap();
+    }
+    let Ok(Planned::Steps { actions, .. }) = fixture.plan_command("sort Downloads by type", ENTRY_LIMIT) else {
+        panic!("sort should plan");
+    };
+    for name in ["data.json", "page.html", "old.htm"] {
+        assert!(actions.contains(&Action::Move { from: dl.join(name), to: dl.join("Code").join(name) }), "{name}: {actions:?}");
+    }
+    assert!(actions.contains(&Action::Move { from: dl.join("notes.pdf"), to: dl.join("PDFs/notes.pdf") }));
+}
+
+#[test]
 fn located_sort_reuses_directory_reads_for_both_names_and_file_expansion() {
     let fixture = MessyMac::new();
     let roots = fixture.roots();

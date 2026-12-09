@@ -5,8 +5,8 @@
 use crate::fsx::{self, Roots, file_name, human_size, split_name, unique_path};
 use crate::history::{Entry, EntryState, History};
 use crate::model::{
-    ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, DOC_EXTS, DateField, DayRef, Destination, EmptyMode, FileType, Filter, IMAGE_EXTS,
-    INSTALLER_EXTS, ImageFormat, InfoRow, Intent, Source, VIDEO_EXTS,
+    ARCHIVE_EXTS, AUDIO_EXTS, Action, AmbiguityReason, CODE_EXTS, DOC_EXTS, DateField, DayRef, Destination, EmptyMode, FileType, Filter,
+    IMAGE_EXTS, INSTALLER_EXTS, ImageFormat, InfoRow, Intent, Source, VIDEO_EXTS,
 };
 use crate::parse::{self, CHAIN_OUTPUT, CHAIN_OUTPUTS, RESULT_ROWS};
 use crate::{pdf, search};
@@ -2297,6 +2297,7 @@ fn type_category(p: &Path) -> Option<(&'static str, &'static str)> {
         _ if is_ext(&e, ARCHIVE_EXTS) => ("Archives", "Archive files"),
         _ if is_ext(&e, INSTALLER_EXTS) => ("Installers", "Installer files"),
         _ if is_ext(&e, AUDIO_EXTS) => ("Audio", "Audio files"),
+        _ if is_ext(&e, CODE_EXTS) => ("Code", "Code files"),
         _ => return None,
     })
 }

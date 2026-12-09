@@ -52,7 +52,7 @@ jobs:
                 app/*|website/api/_wrong-result-*|.github/scripts/fixtures/*) frontend=true ;;
               esac
               case "$path" in
-                website/*|.github/workflows/website.yml|.github/workflows/command-requests.yml)
+                website/*|.github/scripts/website-*|.github/workflows/website.yml|.github/workflows/command-requests.yml)
                   website=true ;;
               esac
               case "$path" in

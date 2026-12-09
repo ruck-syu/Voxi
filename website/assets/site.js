@@ -1,34 +1,30 @@
-// Points the download buttons at the newest DMG, copies the Homebrew command,
+// Shows the newest version next to the download buttons, copies the Homebrew command,
 // types the hero sentence and its plan, runs the live demo (the real Voxi frontend in /demo/, on its sample backend,
 // with the menu bar face talking as it does in the app), and
 // the command search.
 
-const REPO = "ruck-syu/Voxi";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- Download: newest release's DMG ------------------------------------------
+// The buttons point at /download, which redirects to the newest DMG on the
+// server (see api/download.js), so they work before and without this script.
+// Here we only show the version, from the same cached endpoint.
 
 (async () => {
-  const links = document.querySelectorAll("[data-download]");
   const labels = document.querySelectorAll("[data-version]");
-  if (!links.length && !labels.length) return;
+  if (!labels.length) return;
   try {
-    const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-      headers: { Accept: "application/vnd.github+json" },
-    });
-    if (!res.ok) return; // The buttons already link to the releases page.
-    const release = await res.json();
-    const dmg = release.assets?.find((a) => a.name.endsWith(".dmg"));
-    if (dmg) links.forEach((a) => (a.href = dmg.browser_download_url));
-    const version = String(release.tag_name || "").replace(/^v/, "");
+    const res = await fetch("/download?info=1");
+    if (!res.ok) return;
+    const version = String((await res.json()).version || "");
     if (version)
       labels.forEach(
         (el) =>
           (el.textContent = `Version ${version}. Free and open source, for macOS 12 or later.`),
       );
   } catch {
-    // Offline or rate-limited: keep the releases-page link.
+    // Offline: keep the default label.
   }
 })();
 

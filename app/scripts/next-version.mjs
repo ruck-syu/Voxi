@@ -14,6 +14,9 @@ const BREAKING_HEADER_RE = /^[a-z][a-z0-9-]*(?:\([^)\r\n]+\))?!:\s+/i;
 const BREAKING_BODY_RE = /^BREAKING[ -]CHANGE:\s*/m;
 const MINOR_HEADER_RE = /^feat(?:\([^)\r\n]+\))?:\s+/i;
 const SKIP_MARKER_RE = /\[skip release\]/i;
+const RELEASE_PREFIX_RE = /^([a-z][a-z0-9-]*)(?:\([^)\r\n]+\))?!?:(?:\s+|$)/i;
+const INTERNAL_RELEASE_TYPES = new Set(['ci', 'test', 'chore', 'build', 'style', 'refactor', 'docs']);
+const PR_SUFFIX_RE = /(?:\s+\(#\d+\))+$/;
 const VALID_BUMPS = new Set(['auto', 'patch', 'minor', 'major']);
 const BUMP_RANK = { patch: 0, minor: 1, major: 2 };
 
@@ -111,10 +114,12 @@ export function maxBump(bumps) {
 }
 
 export function formatReleaseBullet(info) {
-  const title = (info.title ?? '')
-    .replace(new RegExp(SKIP_MARKER_RE.source, 'gi'), '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  if (SKIP_MARKER_RE.test(info.title ?? '') || SKIP_MARKER_RE.test(info.body ?? '')) return null;
+  const subject = (info.title ?? '').replace(/\s+/g, ' ').trim();
+  const prefix = RELEASE_PREFIX_RE.exec(subject);
+  if (prefix && INTERNAL_RELEASE_TYPES.has(prefix[1].toLowerCase())) return null;
+
+  const title = subject.slice(prefix?.[0].length ?? 0).replace(/\p{L}/u, (letter) => letter.toUpperCase());
   if (!title) return null;
   if (info.prNumber != null && !new RegExp(`\\(#${info.prNumber}\\)$`).test(title)) {
     return `${title} (#${info.prNumber})`;
@@ -122,9 +127,13 @@ export function formatReleaseBullet(info) {
   return title;
 }
 
-export function buildUpdaterNotes(bullets) {
+function buildWhatsNew(bullets) {
   const items = bullets.length > 0 ? bullets : ['Maintenance release'];
   return ['## What\'s new', ...items.map((item) => `- ${item}`)].join('\n');
+}
+
+export function buildUpdaterNotes(bullets) {
+  return buildWhatsNew(bullets.map((item) => item.replace(PR_SUFFIX_RE, '')));
 }
 
 export function buildReleaseNotes({
@@ -135,17 +144,29 @@ export function buildReleaseNotes({
   notarized = true,
 }) {
   const lines = [
-    buildUpdaterNotes(bullets),
+    buildWhatsNew(bullets),
     '',
-    `Download Voxi_${version}_universal.dmg and drag Voxi to Applications.`,
-    'Existing users can use Settings → Check for updates.',
+    '## Install & update',
+    '',
+    `Download and open \`Voxi_${version}_universal.dmg\`, then drag Voxi to Applications. Voxi requires macOS 12 or later and runs on Apple silicon and Intel.`,
+    '',
+    'With Homebrew, run `brew install --cask ruck-syu/tap/voxi`.',
   ];
   if (!notarized) {
     lines.push(
       '',
-      'This build is not notarized yet. The first time you open it, macOS will block it: open System Settings → Privacy & Security, scroll down and click Open Anyway next to the Voxi message.',
+      'macOS blocks the first launch of this self-signed build.',
+      '',
+      '- On **macOS 15 or later**, open System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to Voxi.',
+      '- On **macOS 14 or earlier**, right-click Voxi in Applications, choose **Open**, then **Open** again.',
     );
   }
+  lines.push(
+    '',
+    'When the local model is missing, Voxi downloads it (~19 MB) from GitHub Releases at startup and verifies each file against a pinned SHA-256 hash. Built-in rules work without the model.',
+    '',
+    'Existing users can update in Settings → General → **Check for updates**.',
+  );
   if (previousTag && repository) {
     lines.push(
       '',
@@ -272,6 +293,8 @@ export function computeReleasePlan({
   });
 
   const forced = force || event === 'workflow_dispatch';
+  const touchesShippedPaths = ({ hash, parents }) =>
+    commitTouchesPaths(repoRoot, hash, parents[0] ?? null, paths);
   const skipResult = (reason) => ({
     shouldRelease: false,
     reason,
@@ -293,9 +316,7 @@ export function computeReleasePlan({
     }
     if (previousTag && entries.length > 0) {
       const unskippedAppChange = entries.some(
-        (entry) =>
-          !entry.classification.skip &&
-          commitTouchesPaths(repoRoot, entry.info.hash, entry.info.parents[0] ?? null, paths),
+        ({ info, classification }) => !classification.skip && touchesShippedPaths(info),
       );
       if (!unskippedAppChange) {
         return skipResult(
@@ -317,14 +338,12 @@ export function computeReleasePlan({
 
   const bullets = [];
   for (const entry of entries) {
-    if (entry.info.isLocalMerge && entry.subEntries.length > 0) {
-      for (const sub of entry.subEntries) {
-        const bullet = formatReleaseBullet(sub.info);
-        if (bullet) bullets.push(bullet);
-      }
-    } else {
-      const bullet = formatReleaseBullet(entry.info);
-      if (bullet) bullets.push(bullet);
+    if (entry.classification.skip) continue;
+    if (entry.subEntries.length > 0 && !touchesShippedPaths(entry.info)) continue;
+    const candidates = entry.subEntries.length > 0 ? entry.subEntries : [entry];
+    for (const { info } of candidates) {
+      const bullet = formatReleaseBullet(info);
+      if (bullet && touchesShippedPaths(info)) bullets.push(bullet);
     }
   }
 

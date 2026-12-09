@@ -12,6 +12,7 @@ import {
   classifyCommit,
   computeReleasePlan,
   extractCommitInfo,
+  formatReleaseBullet,
   latestSemverTag,
   parseSemver,
 } from './next-version.mjs';
@@ -123,6 +124,15 @@ test('skips release when only non-app files changed since last tag', (t) => {
   assert.match(plan.reason, /No changes in app\/ or crates\//);
 });
 
+test('humanizes release titles and omits conventional maintenance types', () => {
+  for (const type of ['ci', 'test', 'chore', 'build', 'style', 'refactor', 'docs']) {
+    assert.equal(formatReleaseBullet({ title: `${type}(app)!: maintain app` }), null);
+  }
+  assert.equal(formatReleaseBullet({ title: 'fix(parser)!: reject ambiguous quotes' }), 'Reject ambiguous quotes');
+  assert.equal(formatReleaseBullet({ title: 'perf: speed up search (#23)' }), 'Speed up search (#23)');
+  assert.equal(formatReleaseBullet({ title: 'Fix quotes [skip release]' }), null);
+});
+
 test('releases patch by default for plain-English PR merges touching app/ or crates/', (t) => {
   const repo = makeRepo(t);
   repo.writeAndCommit({ 'app/src/main.ts': 'v1\n', 'crates/core/lib.rs': 'v1\n' }, 'Initial app');
@@ -144,7 +154,7 @@ test('releases patch by default for plain-English PR merges touching app/ or cra
   assert.equal(plan.version, '0.0.4');
   assert.equal(plan.tag, 'v0.0.4');
   assert.deepEqual(plan.bullets, ['Fix Finder handoff and demo bugs (#20)']);
-  assert.equal(plan.updaterNotes, "## What's new\n- Fix Finder handoff and demo bugs (#20)");
+  assert.equal(plan.updaterNotes, "## What's new\n- Fix Finder handoff and demo bugs");
   assert.match(plan.releaseNotes, /## What's new\n- Fix Finder handoff and demo bugs \(#20\)/);
   assert.match(plan.releaseNotes, /Voxi_0\.0\.4_universal\.dmg/);
   assert.match(plan.releaseNotes, /compare\/v0\.0\.3\.\.\.v0\.0\.4/);
@@ -187,7 +197,8 @@ test('honors [skip release] without blocking subsequent app PRs', (t) => {
   repo.mergePr({
     branch: 'ci/release-script',
     prNumber: 27,
-    prTitle: 'ci: add release script [skip release]',
+    prTitle: 'Add release script',
+    prBody: '[skip release]',
     commits: [{ files: { 'app/scripts/helper.mjs': 'export {};\n' }, message: 'Add helper' }],
   });
 
@@ -215,9 +226,28 @@ test('honors [skip release] without blocking subsequent app PRs', (t) => {
   const released = computeReleasePlan({ repoDir: repo.dir });
   assert.equal(released.shouldRelease, true);
   assert.equal(released.version, '0.0.4');
-  assert.equal(released.bullets[0], 'Fix undo preview (#29)');
-  // [skip release] token is stripped from notes if a skipped PR rides along.
-  assert.ok(released.bullets.every((b) => !/\[skip release\]/i.test(b)));
+  assert.deepEqual(released.bullets, ['Fix undo preview (#29)']);
+});
+
+test('filters local merge commits by shipped paths and keeps maintenance releases', (t) => {
+  const repo = makeRepo(t);
+  repo.writeAndCommit({ 'app/src/main.ts': 'v1\n' }, 'Initial app');
+  repo.tag('v0.0.3');
+  repo.writeAndCommit({ 'app/src/main.ts': 'v2\n' }, 'refactor: move helpers');
+  const maintenance = computeReleasePlan({ repoDir: repo.dir });
+  assert.equal(maintenance.version, '0.0.4');
+  assert.equal(maintenance.updaterNotes, "## What's new\n- Maintenance release");
+  assert.match(maintenance.releaseNotes, /^## What's new\n- Maintenance release\n/);
+
+  repo.git('checkout', '-b', 'mixed');
+  repo.writeAndCommit({ 'website/index.html': 'v1\n' }, 'feat(website): add landing page');
+  repo.writeAndCommit({ 'crates/core/lib.rs': 'v1\n' }, 'feat(core): add search (#30)');
+  repo.git('checkout', 'main');
+  repo.git('merge', '--no-ff', 'mixed');
+
+  const plan = computeReleasePlan({ repoDir: repo.dir });
+  assert.deepEqual(plan.bullets, ['Add search (#30)']);
+  assert.equal(plan.updaterNotes, "## What's new\n- Add search");
 });
 
 test('workflow_dispatch forces a release with optional bump override and fallback notes', (t) => {
@@ -295,11 +325,11 @@ test('CLI writes github outputs and note files, and enforces --require-release',
   assert.match(ghOut, /^previous_tag=v0\.0\.3$/m);
 
   const updaterNotes = fs.readFileSync(updaterFile, 'utf8');
-  assert.equal(updaterNotes, "## What's new\n- feat: support quick actions\n");
+  assert.equal(updaterNotes, "## What's new\n- Support quick actions\n");
 
   const releaseNotes = fs.readFileSync(notesFile, 'utf8');
-  assert.match(releaseNotes, /## What's new\n- feat: support quick actions/);
-  assert.match(releaseNotes, /not notarized yet/);
+  assert.match(releaseNotes, /## What's new\n- Support quick actions/);
+  assert.match(releaseNotes, /macOS 15 or later.*Open Anyway/);
 
   // Tagging HEAD means no app changes remain, so --require-release must fail.
   repo.tag('v0.0.4');
@@ -314,14 +344,23 @@ test('CLI writes github outputs and note files, and enforces --require-release',
 });
 
 test('updater notes match app/src/updates.ts whatsNew format', () => {
-  const notes = buildUpdaterNotes(['Fix Finder handoff (#20)', 'feat: add schedules (#21)']);
+  const notes = buildUpdaterNotes(['Fix Finder handoff (#20)', 'Add schedules (#21) (#22)']);
   const section = notes.split(/^## /m).find((s) => /^what's new/i.test(s)) ?? notes;
   const bullets = section
     .split('\n')
     .filter((l) => l.startsWith('- '))
     .map((l) => l.slice(2).trim());
-  assert.deepEqual(bullets, ['Fix Finder handoff (#20)', 'feat: add schedules (#21)']);
+  assert.deepEqual(bullets, ['Fix Finder handoff', 'Add schedules']);
+});
 
-  const full = buildReleaseNotes({ version: '0.1.0', bullets: ['Fix Finder handoff (#20)'] });
-  assert.ok(full.startsWith("## What's new\n- Fix Finder handoff (#20)\n"));
+test('GitHub notes put installation and applicable Gatekeeper steps above the changelog', () => {
+  const options = { version: '0.1.0', previousTag: 'v0.0.3', repository: 'ruck-syu/Voxi' };
+  const signed = buildReleaseNotes({ ...options, notarized: true });
+  assert.doesNotMatch(signed, /Open Anyway|right-click/);
+  assert.match(signed, /## Install & update[\s\S]+Voxi_0\.1\.0_universal\.dmg[\s\S]+Full changelog:/);
+  assert.match(signed, /brew install --cask ruck-syu\/tap\/voxi/);
+  assert.match(signed, /Settings → General → \*\*Check for updates\*\*/);
+
+  const selfSigned = buildReleaseNotes({ ...options, notarized: false });
+  assert.match(selfSigned, /## Install & update[\s\S]+macOS 15 or later.*Open Anyway[\s\S]+macOS 14 or earlier.*right-click.*Open.*Open[\s\S]+Full changelog:/);
 });

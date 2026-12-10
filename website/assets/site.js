@@ -1,7 +1,7 @@
 // Shows the newest version next to the download buttons, copies the Homebrew command,
-// types the hero sentence and its plan, runs the live demo (the real Voxi frontend in /demo/, on its sample backend,
-// with the menu bar face talking as it does in the app), and
-// the command search.
+// draws the Voxi face, types the example sentence and its plan, runs the live demo
+// (the real Voxi frontend in /demo/, on its sample backend, with the faces talking
+// as the menu bar face does in the app) on a wall of sound waves, and the command search.
 
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -62,7 +62,7 @@ document.querySelectorAll("[data-copy-command]").forEach((panel) => {
     switches.forEach((b) =>
       b.setAttribute("aria-label", `Switch to ${dark ? "light" : "dark"} mode`),
     );
-    if (meta) meta.content = dark ? "#0f1a36" : "#eef3fa";
+    if (meta) meta.content = dark ? "#0c1226" : "#f5f6f9";
   };
   switches.forEach((button) =>
     button.addEventListener("click", () => {
@@ -81,12 +81,13 @@ document.querySelectorAll("[data-copy-command]").forEach((panel) => {
   sync();
 })();
 
-// ---- The menu bar face ---------------------------------------------------------
+// ---- The face ----------------------------------------------------------------
 // Drawn exactly as docs/icon/appicon.swift draws the 88px tray template: two
 // eyes and a smile that is a sound wave, y = 62 + 8s + ripple·sin(6πt − phase)·s
 // with s = sin(πt). Resting: ripple 2.6. Talking: ripple 4.2, and twelve frames
 // a twelfth of a wave apart, 50ms each, lingering 450ms after the last
 // keystroke and finishing the sweep, as app/src-tauri/src/tray_face.rs plays it.
+// Every [data-face] gets one; those marked data-face-talk talk while the demo types.
 
 const Tray = (() => {
   const k = 1.45;
@@ -115,17 +116,17 @@ const Tray = (() => {
   const FRAME = 50;
   const LINGER = 450;
 
-  const el = document.querySelector("[data-tray]");
-  let path = null;
-  if (el) {
+  const paths = [];
+  document.querySelectorAll("[data-face]").forEach((el) => {
     el.innerHTML = `<svg viewBox="0 0 88 88" aria-hidden="true">${eyes}<path class="smile" stroke-width="${7.5 * k}" d="${REST}"/></svg>`;
-    path = el.querySelector("path");
-  }
+    if (el.hasAttribute("data-face-talk")) paths.push(el.querySelector("path"));
+  });
+  const set = (d) => paths.forEach((path) => path.setAttribute("d", d));
 
   let running = false;
   let last = 0;
   async function nudge() {
-    if (!path || reduced.matches) return;
+    if (!paths.length || reduced.matches) return;
     last = performance.now();
     if (running) return;
     running = true;
@@ -133,18 +134,18 @@ const Tray = (() => {
     for (;;) {
       const idle = performance.now() - last >= LINGER;
       if (idle && i % FRAMES.length === 0) break;
-      path.setAttribute("d", FRAMES[i % FRAMES.length]);
+      set(FRAMES[i % FRAMES.length]);
       i++;
       await wait(FRAME);
     }
-    path.setAttribute("d", REST);
+    set(REST);
     running = false;
     if (performance.now() - last < LINGER) nudge();
   }
   return { nudge };
 })();
 
-// ---- Hero: a sentence typed out, understood phrase by phrase, then its plan ----
+// ---- A sentence typed out, understood phrase by phrase, then its plan --------
 // The page ships the first scene already finished, which is what people with
 // reduced motion (or no JavaScript) see. Otherwise the scenes type themselves
 // while the stage is on screen.
@@ -315,10 +316,10 @@ const Tray = (() => {
   // (show_window in app/src-tauri/src/lib.rs): 680pt wide, centred, its top
   // at 22% of the screen's height. On desktop it is shown at its real size.
   const WINDOW_WIDTH = 680;
-  const SCREEN_H = 680;
+  const SCREEN_H = 660;
   function fit() {
     const width = mac.clientWidth;
-    const logicalW = Math.max(WINDOW_WIDTH + 40, Math.min(1000, width));
+    const logicalW = Math.max(WINDOW_WIDTH + 60, Math.min(1100, width));
     mac.style.setProperty("--logical-w", logicalW);
     mac.style.setProperty("--logical-h", SCREEN_H);
     mac.style.setProperty("--scale", width / logicalW);
@@ -354,7 +355,12 @@ const Tray = (() => {
     if (doc.getElementById("voxi-site-window")) return;
     const style = doc.createElement("style");
     style.id = "voxi-site-window";
-    style.textContent = `html:not([data-native]) body { padding: ${Math.round(SCREEN_H * 0.22)}px 0 0; }
+    // The desktop behind the window takes the wall's cobalt, with the red of
+    // Voxi's smile glowing in one corner.
+    style.textContent = `html:not([data-native]) body { padding: ${Math.round(SCREEN_H * 0.22)}px 0 0;
+        background: radial-gradient(60% 80% at 12% 18%, #6f95ff 0, #0000 70%),
+          radial-gradient(45% 65% at 88% 26%, #ff6f61 0, #0000 70%),
+          radial-gradient(70% 70% at 55% 105%, #6a4dff 0, #0000 70%), #2140c8; }
       .card { width: ${WINDOW_WIDTH}px; margin-inline: auto; }`;
     doc.head.append(style);
   }
@@ -433,11 +439,13 @@ const Tray = (() => {
         if (!alive()) return;
         setText(app.box.value + ch);
         Tray.nudge();
+        dispatchEvent(new CustomEvent("voxi-voice", { detail: {} }));
         await wait(38 + Math.random() * 52);
       }
       await wait(450);
       if (!alive()) return;
       key(app.box, "Enter"); // Preview
+      dispatchEvent(new CustomEvent("voxi-voice", { detail: { enter: true } }));
       await wait(scene.look);
       if (!alive()) return;
       if (scene.run) {
@@ -541,40 +549,29 @@ const Tray = (() => {
   sections.forEach((section) => observer.observe(section));
 })();
 
-// ---- The wave field --------------------------------------------------------------
-// Sound waves across the whole page, behind everything, like the smile in the
-// icon. They swell around the pointer, a click sends a ripple through them, and
-// they speak with the hero sentence: each typed letter is a small pulse in the
-// colour of the part being typed, and Enter sends a ripple from the stage.
-// Still with reduced motion; paused when the tab is hidden.
+// ---- The wall's waves ----------------------------------------------------------
+// Sound waves across the cobalt wall behind the live demo, like the smile in
+// the icon. They swell around the pointer, a click sends a ripple through them,
+// and they hum while the demo types; Enter sends a ripple from the middle.
+// One still frame with reduced motion; paused when off screen or hidden.
 
 (() => {
-  const canvas = document.createElement("canvas");
-  canvas.className = "field";
-  canvas.setAttribute("aria-hidden", "true");
-  document.body.prepend(canvas);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  const wall = document.querySelector("[data-wall]");
+  const canvas = wall?.querySelector("[data-waves]");
+  const ctx = canvas?.getContext("2d");
+  if (!wall || !ctx) return;
 
-  const STRANDS = 11;
-  const KEYS = ["t-to", "t-from", "t-what", "t-do", "t-when"];
+  const STRANDS = 9;
   let w = 0, h = 0, dpr = 1;
-  let colors = {}, lineAlpha = 0.2;
   const pointer = { x: -1e4, y: -1e4, tx: -1e4, ty: -1e4, on: 0, ton: 0 };
   let voice = 0; // Swells with each typed letter, then fades.
-  let voiceColor = null;
-  const ripples = []; // { x, y, t0, color }
-  let running = false, last = 0, t = 0;
+  const ripples = []; // { x, y, t0 }
+  let running = false, visible = false, last = 0, t = 0;
 
-  function readColors() {
-    const cs = getComputedStyle(document.documentElement);
-    for (const k of KEYS) colors[k] = cs.getPropertyValue(`--${k}`).trim() || "#2a6ad9";
-    lineAlpha = document.documentElement.dataset.theme === "dark" ? 0.26 : 0.2;
-  }
   function size() {
     dpr = Math.min(devicePixelRatio || 1, 2);
-    w = innerWidth;
-    h = innerHeight;
+    w = wall.clientWidth;
+    h = wall.clientHeight;
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -583,47 +580,32 @@ const Tray = (() => {
   function draw() {
     ctx.clearRect(0, 0, w, h);
     const px = pointer.x, py = pointer.y, on = pointer.on;
-    const sx = Math.max(160, w * 0.14), sy = Math.max(120, h * 0.16);
-    const scroll = scrollY * 0.15;
-    const now = t;
-    const step = w > 1600 ? 7 : 6;
-
-    // A soft light that follows the pointer.
-    if (on > 0.01) {
-      const g = ctx.createRadialGradient(px, py, 0, px, py, Math.max(w, h) * 0.35);
-      g.addColorStop(0, withAlpha(voiceColor || colors["t-to"], 0.1 * on));
-      g.addColorStop(1, withAlpha(colors["t-to"], 0));
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    ctx.lineWidth = 1.4;
+    const sx = Math.max(140, w * 0.14), sy = Math.max(110, h * 0.16);
+    const step = w > 1200 ? 7 : 6;
+    ctx.lineWidth = 1.5;
     ctx.lineCap = "round";
     for (let i = 0; i < STRANDS; i++) {
-      const base = ((i + 0.5) / STRANDS) * h + Math.sin(i * 1.7 + scroll * 0.01) * 14;
+      const base = ((i + 0.5) / STRANDS) * h + Math.sin(i * 1.7) * 14;
       const k1 = 0.0026 + (i % 4) * 0.0007;
       const k2 = 0.0061 + (i % 3) * 0.0011;
-      const amp = 10 + (i % 5) * 4;
-      const phase = i * 1.31 + scroll * 0.02;
+      const amp = 12 + (i % 5) * 5;
+      const phase = i * 1.31;
       const near = Math.exp(-((base - py) ** 2) / (2 * sy * sy)) * on;
-      const color = colors[KEYS[i % KEYS.length]];
-      ctx.strokeStyle = withAlpha(color, lineAlpha * (0.55 + near * 0.9 + voice * 0.35));
+      ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.5, 0.13 + near * 0.22 + voice * 0.12)})`;
       ctx.beginPath();
       for (let x = -step; x <= w + step; x += step) {
         let y =
           base +
-          Math.sin(x * k1 + now * 0.35 + phase) * amp +
-          Math.sin(x * k2 - now * 0.22 + phase * 2) * amp * 0.45;
+          Math.sin(x * k1 + t * 0.35 + phase) * amp +
+          Math.sin(x * k2 - t * 0.22 + phase * 2) * amp * 0.45;
         // The pointer speaks: a fast ripple, enveloped like the icon's smile.
         const gx = Math.exp(-((x - px) ** 2) / (2 * sx * sx));
-        y += gx * near * 26 * Math.sin(x * 0.045 - now * 5 + i);
-        // Typing: the whole field hums a little.
-        y += voice * 9 * Math.sin(x * 0.03 - now * 7 + i * 0.8) * Math.sin((x / w) * Math.PI);
-        // Ripples from clicks and from Enter.
+        y += gx * near * 26 * Math.sin(x * 0.045 - t * 5 + i);
+        // Typing: the whole wall hums a little.
+        y += voice * 10 * Math.sin(x * 0.03 - t * 7 + i * 0.8) * Math.sin((x / w) * Math.PI);
         for (const r of ripples) {
-          const age = now - r.t0;
-          const radius = age * 520;
-          const d = Math.hypot(x - r.x, base - r.y) - radius;
+          const age = t - r.t0;
+          const d = Math.hypot(x - r.x, base - r.y) - age * 520;
           if (d > -90 && d < 90) {
             const fade = Math.max(0, 1 - age / 2.4);
             y += Math.cos((d / 90) * Math.PI * 0.5) ** 2 * 22 * fade * Math.sin(d * 0.08);
@@ -634,15 +616,6 @@ const Tray = (() => {
       }
       ctx.stroke();
     }
-  }
-
-  function withAlpha(color, a) {
-    a = Math.max(0, Math.min(1, a));
-    if (color.startsWith("#") && color.length === 7) {
-      const n = parseInt(color.slice(1), 16);
-      return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
-    }
-    return color;
   }
 
   function frame(ms) {
@@ -660,64 +633,54 @@ const Tray = (() => {
     draw();
     requestAnimationFrame(frame);
   }
-  function start() {
-    if (running || reduced.matches || document.hidden) return;
-    running = true;
-    last = 0;
-    requestAnimationFrame(frame);
-  }
-  function stop() {
-    running = false;
-  }
-  function refresh() {
-    if (reduced.matches) {
-      stop();
-      pointer.on = 0;
-      voice = 0;
-      ripples.length = 0;
-      draw(); // One still frame.
-    } else start();
+  function update() {
+    const go = visible && !document.hidden && !reduced.matches;
+    if (go && !running) {
+      running = true;
+      last = 0;
+      requestAnimationFrame(frame);
+    } else if (!go) {
+      running = false;
+      if (reduced.matches) {
+        pointer.on = voice = 0;
+        ripples.length = 0;
+        draw(); // One still frame.
+      }
+    }
   }
 
-  addEventListener(
+  const local = (e) => {
+    const box = wall.getBoundingClientRect();
+    return { x: e.clientX - box.left, y: e.clientY - box.top };
+  };
+  wall.addEventListener(
     "pointermove",
     (e) => {
       if (e.pointerType === "touch") return;
-      pointer.tx = e.clientX;
-      pointer.ty = e.clientY;
+      const { x, y } = local(e);
+      pointer.tx = x;
+      pointer.ty = y;
       pointer.ton = 1;
     },
     { passive: true },
   );
-  document.documentElement.addEventListener("pointerleave", () => (pointer.ton = 0));
-  addEventListener("pointerdown", (e) => {
+  wall.addEventListener("pointerleave", () => (pointer.ton = 0));
+  wall.addEventListener("pointerdown", (e) => {
     if (reduced.matches) return;
-    ripples.push({ x: e.clientX, y: e.clientY, t0: t });
+    ripples.push({ ...local(e), t0: t });
     if (ripples.length > 6) ripples.shift();
   });
   addEventListener("voxi-voice", (e) => {
-    if (reduced.matches) return;
-    const { tag, enter, at } = e.detail || {};
-    if (enter && at) {
-      ripples.push({ x: at.x, y: at.y, t0: t });
-      return;
-    }
-    if (enter) {
-      const stage = document.querySelector("[data-stage]")?.getBoundingClientRect();
-      if (stage) ripples.push({ x: stage.left + stage.width / 2, y: stage.top + stage.height / 2, t0: t });
-      return;
-    }
-    voice = Math.min(1, voice + 0.12);
-    voiceColor = tag ? colors[`t-${tag}`] : null;
+    if (reduced.matches || !running) return;
+    if (e.detail?.enter) ripples.push({ x: w / 2, y: h * 0.45, t0: t });
+    else voice = Math.min(1, voice + 0.12);
   });
-  addEventListener("voxi-theme", () => (readColors(), reduced.matches && draw()));
-  addEventListener("resize", () => (size(), reduced.matches && draw()));
-  document.addEventListener("visibilitychange", () => (document.hidden ? stop() : start()));
-  reduced.addEventListener?.("change", refresh);
-
-  readColors();
+  new ResizeObserver(() => (size(), draw())).observe(wall);
+  new IntersectionObserver(([entry]) => ((visible = entry.isIntersecting), update())).observe(wall);
+  document.addEventListener("visibilitychange", update);
+  reduced.addEventListener?.("change", update);
   size();
-  refresh();
+  draw();
 })();
 
 // ---- The closing keys -----------------------------------------------------------
@@ -728,7 +691,7 @@ const Tray = (() => {
 (() => {
   const keys = [...document.querySelectorAll(".keys [data-key]")];
   if (!keys.length) return;
-  const logo = document.querySelector(".closing .section-logo");
+  const logo = document.querySelector("[data-closing-face]");
   const held = new Set();
   // Match the physical key, not the character: Option+Space types a
   // non-breaking space on a Mac, so `key` alone would miss it.
@@ -779,10 +742,6 @@ const Tray = (() => {
     logo.classList.add("heard");
     clearTimeout(heardTimer);
     heardTimer = setTimeout(() => logo.classList.remove("heard"), 450);
-    const box = logo.getBoundingClientRect();
-    dispatchEvent(
-      new CustomEvent("voxi-voice", { detail: { enter: true, at: { x: box.left + box.width / 2, y: box.top + box.height / 2 } } }),
-    );
   }
 
   addEventListener("keydown", (e) => {

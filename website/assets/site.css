@@ -12,8 +12,8 @@
    and red is only ever Voxi's voice: the smile and the caret. The live demo
    sits on a cobalt "wallpaper" with sound waves running through it. The parts
    of a sentence get Finder-tag colours, and the plan reuses them, so "from"
-   is green in the sentence and in the plan. The nav hangs from the top edge
-   like the notch of a Mac, which is where Voxi lives. */
+   is green in the sentence and in the plan. The nav is a slim bar like the
+   macOS menu bar, which is where Voxi lives. */
 
 :root {
   color-scheme: light;
@@ -298,45 +298,25 @@ h3 {
   transform: translateY(-6px) rotate(-6deg) scale(1.06);
 }
 
-/* ---- The notch ------------------------------------------------------------- */
+/* ---- The bar ----------------------------------------------------------------
+   A slim, translucent bar across the top, like the macOS menu bar Voxi lives in:
+   the face and name in bold where an app's name goes, plain menu-style links. */
 
-.notch {
+.bar {
   position: fixed;
-  top: 0;
-  left: 50%;
-  translate: -50% 0;
+  inset: 0 0 auto;
   z-index: 50;
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: 15px;
+}
+.bar-inner {
   display: flex;
   align-items: center;
   gap: 4px;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  padding: 8px 8px 8px 14px;
-  border-radius: 0 0 22px 22px;
-  background: #000;
-  color: #fff;
-  font-size: 15px;
-}
-:root[data-theme="dark"] .notch {
-  box-shadow: 0 1px 0 rgb(255 255 255 / 0.1);
-}
-.notch::before,
-.notch::after {
-  /* The curves where the notch meets the top of the screen. */
-  content: "";
-  position: absolute;
-  top: 0;
-  width: 14px;
-  height: 14px;
-  background: radial-gradient(circle at var(--x) 100%, transparent 13.5px, #000 14px);
-}
-.notch::before {
-  right: 100%;
-  --x: 0;
-}
-.notch::after {
-  left: 100%;
-  --x: 100%;
+  height: 52px;
 }
 .brand {
   display: inline-flex;
@@ -350,35 +330,41 @@ h3 {
 .brand:hover {
   text-decoration: none;
 }
-.notch .brand {
+.bar .brand {
   margin-right: 14px;
+  font-size: 16px;
 }
-.notch-links {
+.bar .face-sm {
+  box-shadow: 0 0 0 1px var(--line);
+}
+.bar-links {
   display: flex;
   align-items: center;
 }
-.notch-links a,
+.bar-links a,
 .theme-switch {
-  padding: 7px 12px;
-  border-radius: 12px;
-  color: rgb(255 255 255 / 0.72);
-  font-weight: 500;
+  padding: 6px 11px;
+  border-radius: 8px;
+  color: var(--ink);
+  font-weight: 450;
 }
-.notch-links a:hover,
-.notch-links a[aria-current="page"],
+.bar-links a:hover,
 .theme-switch:hover {
-  color: #fff;
-  background: rgb(255 255 255 / 0.1);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
   text-decoration: none;
+}
+.bar-links a[aria-current="page"] {
+  font-weight: 600;
 }
 .theme-switch {
   display: grid;
   place-items: center;
-  padding: 8px;
+  padding: 7px;
   border: 0;
   background: none;
   cursor: pointer;
-  margin: 0 4px 0 6px;
+  margin-left: auto;
+  margin-right: 6px;
 }
 .theme-switch svg {
   width: 18px;
@@ -399,32 +385,26 @@ h3 {
 :root[data-theme="dark"] .theme-switch .sun {
   display: block;
 }
-.notch-download {
-  padding: 7px 14px;
-  border-radius: 13px;
-  background: #fff;
-  color: #000;
+.bar-download {
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: var(--button);
+  color: var(--on-button);
   font-weight: 600;
 }
-.notch-download:hover {
+.bar-download:hover {
   text-decoration: none;
-  background: #e8ecf5;
+  opacity: 0.88;
 }
 @media (max-width: 560px) {
   .hide-sm {
     display: none;
   }
-  .notch {
-    font-size: 14px;
-  }
-  .notch .brand {
+  .bar .brand {
     margin-right: 4px;
   }
-  .notch-links a {
+  .bar-links a {
     padding-inline: 9px;
-  }
-  .theme-switch {
-    margin: 0 2px;
   }
 }
 

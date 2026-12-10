@@ -6,6 +6,16 @@
   font-display: swap;
 }
 
+/* Fraunces, soft and wonky, for headings: a warm serif that reads like
+   someone talking, with the rounded strokes of the face's smile. */
+@font-face {
+  font-family: "Fraunces";
+  src: url("/assets/fonts/fraunces.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* Voxi website.
    Colours come from the app icon: navy eyes, a red smile that is a sound
    wave, a cool white face. The page is the white face, the ink is the navy,
@@ -43,6 +53,7 @@
   --t-when: #8247cf;
 
   --sans: "Geist", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --serif: "Fraunces", "Iowan Old Style", Georgia, serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   --gutter: clamp(16px, 4vw, 56px);
   --max: 1200px;
@@ -186,11 +197,22 @@ q {
 
 /* ---- Type ------------------------------------------------------------------ */
 
+/* Big type is Fraunces with its soft and wonky axes on. */
+.display,
+.headline,
+.statement,
+.catalog h2,
+.steps h2,
+.install-card h2 {
+  font-family: var(--serif);
+  font-optical-sizing: auto;
+  font-variation-settings: "SOFT" 100, "WONK" 1;
+}
 .display {
-  font-size: clamp(52px, 9.4vw, 136px);
-  font-weight: 560;
-  line-height: 0.94;
-  letter-spacing: -0.058em;
+  font-size: clamp(52px, 9vw, 128px);
+  font-weight: 600;
+  line-height: 0.96;
+  letter-spacing: -0.03em;
   text-wrap: balance;
 }
 .display .line {
@@ -198,14 +220,13 @@ q {
 }
 .display-md {
   font-size: clamp(40px, 6.4vw, 92px);
-  line-height: 0.98;
-  letter-spacing: -0.052em;
+  line-height: 1;
 }
 .headline {
   font-size: clamp(34px, 4.6vw, 60px);
-  font-weight: 560;
-  line-height: 1;
-  letter-spacing: -0.045em;
+  font-weight: 600;
+  line-height: 1.02;
+  letter-spacing: -0.025em;
   text-wrap: balance;
 }
 .lede {
@@ -633,11 +654,19 @@ h3 {
 }
 .statement {
   max-width: 21em;
-  font-size: clamp(30px, 4.3vw, 58px);
-  font-weight: 520;
-  line-height: 1.16;
-  letter-spacing: -0.042em;
+  font-size: clamp(30px, 4.3vw, 56px);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
   text-wrap: pretty;
+}
+.statement kbd,
+.statement .chip {
+  font-family: var(--sans);
+  font-variation-settings: normal;
+  font-size: 0.84em;
+  letter-spacing: -0.03em;
+  font-weight: 540;
 }
 .statement kbd {
   font-size: 0.7em;
@@ -1567,9 +1596,9 @@ h3 {
   padding-top: 48px;
 }
 .catalog h2 {
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 600;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
   margin-bottom: 14px;
 }
 .say {
@@ -1668,9 +1697,9 @@ h3 {
   background: var(--line);
 }
 .steps h2 {
-  font-size: 22px;
+  font-size: 25px;
   font-weight: 600;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.015em;
   margin-bottom: 8px;
 }
 .steps p {
@@ -1690,9 +1719,9 @@ h3 {
   margin-bottom: 18px;
 }
 .install-card h2 {
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 600;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
 }
 .install-card > p {
   margin-top: 8px;

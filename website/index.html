@@ -21,11 +21,9 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#f5f6f9" />
     <script>
-      // Follows the Mac's appearance; a choice made with the switch wins.
+      // Light by default; dark only when chosen with the switch.
       try {
-        const saved = localStorage.getItem("voxi-theme");
-        if (saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches))
-          document.documentElement.dataset.theme = "dark";
+        if (localStorage.getItem("voxi-theme") === "dark") document.documentElement.dataset.theme = "dark";
       } catch {}
     </script>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />

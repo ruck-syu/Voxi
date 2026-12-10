@@ -286,30 +286,30 @@ h3 {
   --eye: #16244a;
   --smile: #e0443a;
 }
+/* Spaced like the app icon: the face takes about half the tile. */
 .face-xl {
   width: 0.9em;
   height: 0.9em;
-  padding: 0.08em;
+  padding: 0.16em;
   margin: 0 0.02em;
   vertical-align: -0.08em;
-  border-radius: 0.24em;
-  background: var(--raised);
-  box-shadow: var(--lift);
+  border-radius: 0.22em;
+  background: linear-gradient(180deg, #ffffff, #e9eef8);
+  box-shadow: var(--lift), inset 0 0 0 1px rgb(22 36 74 / 0.06);
   rotate: -5deg;
   --eye: var(--ink);
   --smile: var(--voice);
 }
 :root[data-theme="dark"] .face-xl {
-  background: #fff;
   --eye: #16244a;
   --smile: #e0443a;
 }
 .face-lg {
   width: 88px;
   height: 88px;
-  padding: 12px;
-  border-radius: 24px;
-  background: #fff;
+  padding: 16px;
+  border-radius: 21px;
+  background: linear-gradient(180deg, #ffffff, #e9eef8);
   box-shadow: var(--lift);
   --eye: #16244a;
   --smile: #e0443a;

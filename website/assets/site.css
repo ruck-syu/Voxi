@@ -726,7 +726,7 @@ h3 {
 }
 @media (max-width: 820px) {
   .section-head {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .section-head .subhead {
     justify-self: start;
@@ -941,7 +941,7 @@ h3 {
 }
 @media (max-width: 640px) {
   .plan li {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .route {
     padding-left: 28px;
@@ -1206,12 +1206,12 @@ h3 {
 }
 @media (max-width: 900px) {
   .wont {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 560px) {
   .wont-list {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1225,7 +1225,7 @@ h3 {
 }
 @media (max-width: 820px) {
   .faq {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .faq-list details {
@@ -1541,7 +1541,7 @@ h3 {
 }
 @media (max-width: 860px) {
   .reference {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .reference-nav {
     position: static;
@@ -1641,7 +1641,7 @@ h3 {
 }
 @media (max-width: 640px) {
   .say li {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .search-empty {
@@ -1658,7 +1658,7 @@ h3 {
 }
 @media (max-width: 900px) {
   .install {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .steps {
@@ -1705,6 +1705,27 @@ h3 {
 .steps p {
   color: var(--muted);
   max-width: 36em;
+}
+@media (max-width: 560px) {
+  .steps li {
+    padding-left: 52px;
+  }
+  .steps li::before {
+    width: 36px;
+    height: 36px;
+    border-radius: 12px;
+    font-size: 16px;
+  }
+  .steps li:not(:last-child)::after {
+    left: 17px;
+    top: 40px;
+  }
+  .steps h2 {
+    font-size: 22px;
+  }
+  .install-card .brew code {
+    font-size: 12.5px;
+  }
 }
 .install-card {
   position: sticky;

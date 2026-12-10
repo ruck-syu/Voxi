@@ -49,7 +49,7 @@ document.querySelectorAll("[data-copy-command]").forEach((panel) => {
 });
 
 // ---- Light and dark mode -------------------------------------------------------
-// Dark by default (set on <html>). The switch flips it and remembers the choice in this
+// Light by default. The switch flips it and remembers the choice in this
 // browser; the <head> applies a saved choice before the page paints. The demo
 // iframe takes its colour scheme from its `color-scheme`, set in the CSS.
 

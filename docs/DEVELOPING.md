@@ -141,6 +141,15 @@ The development command uses the local exported package at
 `VOXI_PLAN_MODEL_DIR` to point to a different copy of the same verified package.
 A nonempty value takes precedence over the downloaded package.
 
+The desktop app and native CLI default to one thread for Candle's quantized
+CPU kernels. To try a different count, set `CANDLE_NUM_THREADS` before launch,
+for example `CANDLE_NUM_THREADS=2 npm run dev:model` from `app/`. Restart the
+process after changing the value. Values that are not a positive whole number,
+including empty and `0`, are treated as `1`. The variable is process-wide, so
+child processes inherit it. It leaves the rewriter's separate Rayon pool alone.
+Library users and `cargo test` binaries keep Candle's own default unless they
+set the variable themselves; see `crates/voxi-tiny-native/README.md`.
+
 Routing and safety rules:
 
 - Default routing is exact saved shortcuts → built-in rules → signed vocabulary

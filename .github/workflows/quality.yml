@@ -52,6 +52,12 @@ jobs:
           components: clippy, rustfmt
       - name: Rust tests without model weights
         run: env -u VOXI_PLAN_MODEL_DIR cargo test --locked --lib
+      # The native crate's model-free tests, including the fresh-process
+      # Candle thread probe. Model-dependent tests stay ignored; no weights
+      # are downloaded.
+      - name: Native runtime tests without model weights
+        working-directory: crates/voxi-tiny-native
+        run: env -u VOXI_PLAN_MODEL_DIR cargo test --locked
       - name: Rust formatting
         run: cargo fmt --check
       - name: Strict Clippy

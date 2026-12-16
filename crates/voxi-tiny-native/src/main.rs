@@ -8,6 +8,8 @@ use std::{
 use voxi_tiny_native::NativeRewriter;
 
 fn main() {
+    // SAFETY: no threads have been started or models loaded yet.
+    unsafe { voxi_tiny_native::configure_candle_threads() };
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(2);

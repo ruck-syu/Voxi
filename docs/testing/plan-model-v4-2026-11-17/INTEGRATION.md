@@ -57,8 +57,9 @@ the original semantic gate. S006 loses the named Wednesday/default-time semantic
 S027 turns Friday recurrence into one run tomorrow. These remain known errors.
 The mixed 50-request native audit measured about 1.69 seconds p95 after optimizing
 model/matrix dependencies; this is not a dedicated latency benchmark and does not
-meet the old 200 ms goal. The current bounded decoder replays prefixes rather than
-using an unvalidated KV-cache change. Model libraries are optimized in dev while
+meet the old 200 ms goal. Those measurements used full-prefix decoding.
+The [current runtime](../../../crates/voxi-tiny-native/README.md) uses a
+per-command key/value cache. Model libraries are optimized in dev while
 the app stays debuggable. No broader production-readiness claim is made.
 
 The activation is development-only and uses local external artifacts. It does not
@@ -70,5 +71,5 @@ outputs, including commands the app routes to rules. It counts Trash steps
 in the frozen corpus as expected refusals.
 
 ```sh
-rtk proxy env VOXI_PLAN_MODEL_DIR="$HOME/.local/share/voxi/experiments/plan-model-v4c-2026-11-17/native-model" VOXI_PLAN_AUDIT_OUT=/tmp/voxi-native-plan-audit.jsonl cargo test --locked --lib --features tiny-model structured_model_ -- --ignored --nocapture --test-threads=1
+rtk proxy env VOXI_PLAN_MODEL_DIR="$HOME/.local/share/voxi/experiments/plan-model-v4c-2026-11-17/native-model" VOXI_PLAN_AUDIT_OUT=/tmp/voxi-native-plan-audit.jsonl rustup run stable cargo test --locked --lib structured_model_ -- --ignored --nocapture --test-threads=1
 ```

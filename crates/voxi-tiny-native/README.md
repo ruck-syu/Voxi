@@ -1,14 +1,59 @@
-# Tiny T5 native inference prototype
+# Tiny T5 native inference
 
-This isolated crate loads the unchanged T5 Efficient Tiny v3 checkpoint as a
-Candle `quantized_t5::T5ForConditionalGeneration` model. It uses full
-encoder/decoder generation, the original tied embedding and tokenizer, T5
-relative position biases, CPU-only deterministic greedy decoding, EOS handling,
-and a hard input-token limit. It is a prototype candidate for the parent
-integration; it is not wired into the app and does not authorize or execute
-model output.
+Voxi uses this crate to run the pinned v4c Q8 plan model locally with Candle.
+The model returns text. The app validates that text before it can produce a
+preview and requires confirmation before executing file changes.
 
-## Reproduce the external export and build
+## Callable API
+
+```rust
+let mut model = voxi_tiny_native::NativeRewriter::load_plan_with_threads(model_dir, 1)?;
+let rewrite = model.rewrite(text)?;
+```
+
+`load_plan()` uses one Rayon worker. `load_plan_with_threads()` accepts 1–64
+workers in a dedicated pool and leaves the host's global pool alone. The API
+is blocking, so the app runs inference on a worker thread.
+
+The Voxi desktop app and this CLI default to one thread for Candle's quantized
+CPU kernels. Set `CANDLE_NUM_THREADS=2` before launch to try two threads.
+Both call `configure_candle_threads()` at startup. It keeps a positive whole
+number and replaces an absent, empty, zero, negative or malformed value with
+`1`, so Candle never falls back to `RAYON_NUM_THREADS` or the core count.
+Candle reads the value once per process. The setting is process-wide, and
+child processes the app or CLI starts inherit it.
+
+The CLI's `--threads` option controls the separate Rayon pool. Library users
+and `cargo test` binaries do not call `configure_candle_threads()`, so they
+keep Candle's own default unless they set `CANDLE_NUM_THREADS` before launch
+or call it themselves before any threads start. The model-free
+`candle_threads` test probes each setting in a fresh process.
+
+Inputs over 192 tokens are rejected without truncation. The decoder starts
+with token 0 and feeds Candle one token at a time. Its key/value cache reuses
+the attention state for earlier tokens in the same command. Each step picks
+the highest-scoring token, breaking ties by lowest ID. Generation ends at
+EOS (token 1) or returns `NoEos` after 256 steps. Both success and error paths
+clear the cache before another command can use the model.
+
+## Run the current model
+
+From this crate, set `VOXI_PLAN_MODEL_DIR` to the installed package directory.
+The CLI loads the model once and reads one JSON object per line. Each result
+includes `rewrite` and `elapsed_ms`. A failed request returns a null rewrite
+and an error. The tests include a check that later outputs are unchanged
+after a successful request and after a forced token limit.
+
+```sh
+rtk rustup run stable cargo test --release --locked -- --include-ignored --test-threads=1
+rtk proxy printf '%s\n' '{"id":"1","text":"move PDFs from Downloads to Documents"}' | \
+  rtk rustup run stable cargo run --release --locked -- --threads 1
+```
+
+## Historical v3 export and benchmarks
+
+The following records describe the original prototype. Its package is
+incompatible with the current v4c loader.
 
 The frozen checkpoint is at
 `/Users/vishalshekhar/.local/share/voxi/experiments/parser-model-2026-11-15/legacy/out-v3/model_t5-efficient-tiny-v3`.
@@ -31,44 +76,7 @@ relative-attention-bias matrices and 1D layer norms remain F32. The tied
 output projection. The GGUF tensor names and dimensions are validated by
 Candle's own T5 loader. The config and tokenizer are copied without editing.
 
-## Callable API
-
-Library interface in `src/lib.rs`:
-
-```rust
-let mut model = voxi_tiny_native::NativeRewriter::load_with_threads(model_dir, 1)?; // once
-let rewrite: Result<String, voxi_tiny_native::NativeError> = model.rewrite(text);
-```
-
-It reports typed `InvalidInput`, `InputTooLong`, `NoEos`, `PackageMismatch`, or `Model` errors. It also implements `std::error::Error`.
-`load_with_threads` creates a dedicated Rayon pool for each model instance. It
-works after the host has initialized Rayon and after failed or repeated model
-loads; it never reconfigures the global pool. It rejects thread counts outside
-1–64. `load()` is a one-thread convenience wrapper. The API is blocking; use a
-worker thread in the app, and keep normal cancellation and request-generation
-checks around the inference job.
-Tokenizer-internal truncation is disabled explicitly before encoding; inputs
-over 64 actual tokens are rejected. Decode starts with configured token 0,
-greedily selects argmax up to 64 new tokens, stops on configured EOS token 1,
-and returns `NoEos` if EOS is absent. `use_cache` is disabled because Candle's
-T5 KV cache expects incremental one-token calls; this implementation replays
-the decoder prefix at each step. The CLI loads once and then accepts JSONL
-`{"id":"...","text":"..."}` on stdin, emitting
-`{"id":...,"text":...,"rewrite":...,"elapsed_ms":...}` with an optional
-`error`. Set `--threads N` (1–64); the benchmark used one CPU thread. Errors
-have a null `rewrite`. Missing/corrupt model files fail loading before input is
-read. The library can be called by a parent-owned policy layer; its output must
-remain subject to that layer's semantic checks and normal preview/confirmation.
-
-Example:
-
-```sh
-rtk proxy printf '%s\n' '{"id":"1","text":"find files in Downloads"}' | \
-  rtk proxy /Users/vishalshekhar/.local/share/voxi/experiments/parser-model-readiness-2026-11-16/native/target/release/voxi-tiny-native \
-  --model-dir /Users/vishalshekhar/.local/share/voxi/experiments/parser-model-readiness-2026-11-16/native/model --threads 1
-```
-
-## Evidence
+### Evidence
 
 `candidate-manifest.json` records original/export/tool/runtime hashes and the
 measured package/runtime sizes. The measured model package is 18,985,400 bytes:
@@ -121,7 +129,7 @@ This establishes an export/runtime prototype, not overall readiness: the
 independent untouched-bank and semantic-guard results belong to the parent
 integration task.
 
-## Parent integration hardening
+### Parent integration hardening
 
 The parent replaced process-global pool initialization with a per-instance pool,
 matched PyTorch first-index argmax tie handling, and flushed CLI responses before
@@ -139,7 +147,7 @@ have priority; the final certificate evaluation must still verify that claim.
 
 ## Package identity
 
-The loader pins the versioned `MODEL_PACKAGE_ID` to SHA-256 hashes of all three
+The loader pins the versioned `PLAN_PACKAGE_ID` to SHA-256 hashes of all three
 package files. It parses the exact verified buffers, including GGUF, rather than
 reading the paths again after verification. A valid but replaced config/tokenizer
 or weights file therefore fails closed as `PackageMismatch`. This closes the

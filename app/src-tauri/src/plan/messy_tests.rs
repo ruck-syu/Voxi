@@ -8,6 +8,60 @@ use std::time::{Instant, SystemTime};
 const ENTRY_LIMIT: usize = 192;
 const DIRECT_LIMIT: usize = 5;
 
+#[test]
+fn dependency_index_matches_pairwise_checks_for_planned_paths_and_aliases() {
+    let h = home();
+    let dl = h.roots.downloads();
+    fs::create_dir(dl.join("Archive")).unwrap();
+    symlink(dl.join("Archive"), dl.join("Alias")).unwrap();
+    let prior = ["Archive/Reports", "Archive/Reports-old", "Archive/Tax/2025.pdf", "Other.pdf"].map(|name| dl.join(name));
+    let index = prior.iter().map(|p| dependency_key(p)).collect();
+    for name in [
+        "Archive",
+        "Archive/Reports",
+        "Archive/REPORTS/new.pdf",
+        "Alias/Reports/new.pdf",
+        "Alias/Tax",
+        "Archive/Report",
+        "Archive/Reports2",
+        "Archive/Tax/2026.pdf",
+        "Unrelated",
+    ] {
+        let path = dl.join(name);
+        assert_eq!(overlaps_index(&index, &dependency_key(&path)), prior.iter().any(|p| overlaps(p, &path)), "{name}");
+    }
+}
+
+/// Time parsing and planning only. No previewed action is executed.
+#[test]
+#[ignore = "manual benchmark: run with --ignored --nocapture"]
+fn independent_chain_benchmark() {
+    let command = "copy PDFs from Downloads to Documents then copy images from Pictures to Desktop";
+    for count in [10, 50, 100] {
+        let h = home();
+        let root = &h.roots.home;
+        let mut expected = Vec::new();
+        for (src, dst, ext) in [("Downloads", "Documents", "pdf"), ("Pictures", "Desktop", "png")] {
+            for i in 0..count {
+                let name = format!("item-{i:03}.{ext}");
+                let from = root.join(src).join(&name);
+                fs::write(&from, b"fixture").unwrap();
+                expected.push(Action::Copy { from, to: root.join(dst).join(name) });
+            }
+        }
+        assert_eq!(steps(&h, command), expected);
+        let mut samples = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let actions = steps(&h, command);
+            samples.push(start.elapsed());
+            assert_eq!(actions, expected);
+        }
+        samples.sort();
+        eprintln!("{count} files per step, median {:?}, samples {samples:?}", samples[2]);
+    }
+}
+
 struct LockedDir {
     path: PathBuf,
     original: fs::Permissions,

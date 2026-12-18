@@ -47,13 +47,24 @@ fn ambiguous(name: &str, candidates: Vec<PathBuf>, incomplete: bool) -> Stop {
     Stop::Ambiguous { name: name.into(), candidates, reason, note: None, remember_folder: true }
 }
 
-/// Conservative path overlap used by the chain/shortcut dependency guard.
-pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+fn dependency_key(path: &Path) -> PathBuf {
     // Conservative on case-sensitive volumes too: a preview must not
     // depend on two spellings denoting different filesystem objects.
-    let a = PathBuf::from(fsx::canonical(a).to_string_lossy().to_lowercase());
-    let b = PathBuf::from(fsx::canonical(b).to_string_lossy().to_lowercase());
+    PathBuf::from(fsx::canonical(path).to_string_lossy().to_lowercase())
+}
+
+pub(crate) fn overlaps(a: &Path, b: &Path) -> bool {
+    let a = dependency_key(a);
+    let b = dependency_key(b);
     a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Paths are ordered by component. If any descendant exists, the first
+/// entry at or after the key is either the key itself or a descendant.
+fn overlaps_index(index: &BTreeSet<PathBuf>, key: &Path) -> bool {
+    use std::ops::Bound::{Included, Unbounded};
+    index.range::<Path, _>((Included(key), Unbounded)).next().is_some_and(|p| p.starts_with(key))
+        || key.ancestors().skip(1).any(|parent| index.contains(parent))
 }
 
 /// True when two paths denote the same folder, for folders that may only be
@@ -69,8 +80,8 @@ fn same_path(a: &Path, b: &Path) -> bool {
 struct Dependencies {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
-    /// Folders written into, and whether the write was a CreateFolder.
-    writes: Vec<(PathBuf, bool)>,
+    /// Output parents. Empty folders created by a step are tracked in dirs.
+    writes: HashSet<PathBuf>,
 }
 
 /// One command's contribution: its title when it added steps to the shared
@@ -1298,18 +1309,29 @@ impl<'a> Planner<'a> {
     /// read from disk *before* the plan runs, so a later step can never see
     /// what an earlier step creates or moves into a shared folder.
     fn check_dependencies(&self, start: usize, index: usize, deps: &mut Dependencies) -> Result<(), Stop> {
+        if start >= self.actions.len() {
+            return Ok(());
+        }
         let depends = || format!("Command {index} depends on files used earlier. Run those commands separately.");
+        // Resolve earlier paths once per step, keeping the original paths for
+        // the next step so that symlinks are re-evaluated. Never compare two
+        // actions from the same step against one another.
+        let prior_files: BTreeSet<_> = deps.files.iter().map(|p| dependency_key(p)).collect();
+        let created: BTreeSet<_> = deps.dirs.iter().map(|p| dependency_key(p)).collect();
+        let written: BTreeSet<_> = deps.writes.iter().map(|p| dependency_key(p)).collect();
+        let touches_file = |path: &Path| !prior_files.is_empty() && overlaps_index(&prior_files, &dependency_key(path));
+        // Source folder as named → the identity it resolved to when checked.
+        let mut checked_sources: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut files = Vec::new();
         let mut dirs = Vec::new();
-        let mut writes = Vec::new();
+        let mut writes = HashSet::new();
         for action in &self.actions[start..] {
             let (inputs, outputs): (Vec<PathBuf>, Vec<PathBuf>) = match action {
                 Action::CreateFolder { path } => {
-                    if deps.files.iter().any(|p| overlaps(path, p)) {
+                    if touches_file(path) {
                         return problem(depends());
                     }
                     dirs.push(path.clone());
-                    writes.push((path.clone(), true));
                     continue;
                 }
                 Action::Move { from, to } | Action::Copy { from, to } => (vec![from.clone()], vec![to.clone()]),
@@ -1330,41 +1352,47 @@ impl<'a> Planner<'a> {
                 // Read-only, undo-only and other actions don't touch files here.
                 _ => continue,
             };
-            // A later step reads its file list from the folder it draws from.
-            // If an earlier step writes into that folder, this list is stale.
-            // The one exception is "create X then move into X": there the
-            // created folder is the later move's destination, not a source.
+            if !inputs.is_empty() && outputs.iter().any(|out| touches_file(out)) {
+                return problem(depends());
+            }
+            // Earlier writes can make a source listing stale. Check each
+            // source folder once, even when many files came from it.
             for input in &inputs {
-                if let Some(source_dir) = input.parent() {
-                    let touched: Vec<_> = deps.writes.iter().filter(|(dir, _)| overlaps(source_dir, dir)).collect();
-                    if !touched.is_empty() {
-                        // A real move/copy destination inside this folder changes
-                        // the direct file list a later step would read, so that
-                        // preview is stale. Keep refusing those writes.
-                        let stale_from_write = touched.iter().any(|(_, created)| !*created);
-                        // A newly created empty folder can't change a direct-only
-                        // listing (moves, copies and deletes all read direct
-                        // children now). It only matters if this step reads the
-                        // created folder itself.
-                        let stale_from_create = touched.iter().any(|(dir, created)| *created && same_path(source_dir, dir));
-                        if stale_from_write || stale_from_create {
-                            return problem(depends());
-                        }
-                    }
-                }
-                if deps.files.iter().any(|p| overlaps(input, p) || outputs.iter().any(|out| overlaps(out, p)))
-                    || deps.dirs.iter().any(|p| overlaps(input, p))
+                if (!written.is_empty() || !created.is_empty())
+                    && let Some(source_dir) = input.parent()
+                    && !checked_sources.contains_key(source_dir)
                 {
-                    return problem(depends());
+                    let source = dependency_key(source_dir);
+                    // Creating an empty subfolder doesn't change a direct file
+                    // listing. Reading that new folder itself is still stale.
+                    if created.contains(&source) || overlaps_index(&written, &source) {
+                        return problem(depends());
+                    }
+                    checked_sources.insert(source_dir.to_path_buf(), source);
+                    #[cfg(test)]
+                    tests::after_source_check(source_dir);
+                }
+                if !prior_files.is_empty() || !created.is_empty() {
+                    let key = dependency_key(input);
+                    if overlaps_index(&prior_files, &key) || overlaps_index(&created, &key) {
+                        return problem(depends());
+                    }
                 }
             }
             for out in &outputs {
                 if let Some(parent) = out.parent() {
-                    writes.push((parent.to_path_buf(), false));
+                    writes.insert(parent.to_path_buf());
                 }
             }
             files.extend(inputs);
             files.extend(outputs);
+        }
+        // Later inputs skip a source folder already checked by name. If a
+        // symlink in that name moved meanwhile, those inputs may come from a
+        // folder that was never checked, so refuse rather than guess.
+        // Planned folders and stable aliases resolve the same way each time.
+        if checked_sources.iter().any(|(source_dir, source)| dependency_key(source_dir) != *source) {
+            return problem(depends());
         }
         deps.files.extend(files);
         deps.dirs.extend(dirs);

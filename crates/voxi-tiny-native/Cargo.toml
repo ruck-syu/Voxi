@@ -11,6 +11,11 @@ path = "src/lib.rs"
 name = "voxi-tiny-native"
 path = "src/main.rs"
 
+# Configure the environment before any test harness threads start.
+[[test]]
+name = "candle_threads"
+harness = false
+
 [dependencies]
 candle-core = "0.11.1"
 candle-transformers = "0.11.1"

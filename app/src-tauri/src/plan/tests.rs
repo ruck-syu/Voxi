@@ -535,11 +535,152 @@ fn a_later_step_reading_the_created_folder_itself_is_still_refused() {
     let h = home();
     let created = h.roots.downloads().join("Taxes");
     let mut deps = Dependencies::default();
-    deps.writes.push((created.clone(), true));
     let choices = HashMap::new();
     let mut planner = Planner::new(&h.roots, &choices);
+    planner.push(Action::CreateFolder { path: created.clone() }, None);
+    planner.check_dependencies(0, 1, &mut deps).unwrap();
     planner.push(Action::Move { from: created.join("a.pdf"), to: h.roots.home.join("Documents/a.pdf") }, None);
-    assert!(planner.check_dependencies(0, 2, &mut deps).is_err());
+    assert!(planner.check_dependencies(1, 2, &mut deps).is_err());
+}
+
+type SourceCheckHook = Option<Box<dyn FnMut(&Path)>>;
+
+thread_local! {
+    static SOURCE_CHECK_HOOK: std::cell::RefCell<SourceCheckHook> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lets a test change the filesystem right after a source folder passes its
+/// dependency check, deterministically and without racing threads.
+pub(super) fn after_source_check(source_dir: &Path) {
+    SOURCE_CHECK_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(source_dir);
+        }
+    });
+}
+
+#[test]
+fn a_source_symlink_moved_after_its_check_is_refused() {
+    let h = home();
+    let dl = h.roots.downloads();
+    let (a, b, link) = (dl.join("A"), dl.join("B"), dl.join("Link"));
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(a.join("old1.pdf"), b"1").unwrap();
+    fs::write(a.join("old2.pdf"), b"2").unwrap();
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let choices = HashMap::new();
+    let mut planner = Planner::new(&h.roots, &choices);
+    let mut deps = Dependencies::default();
+    // Command 1 writes B/new.pdf.
+    planner.push(Action::Move { from: dl.join("x.pdf"), to: b.join("new.pdf") }, None);
+    planner.check_dependencies(0, 1, &mut deps).unwrap();
+    // Command 2 listed old PDFs through Link while it still pointed at A.
+    let docs = h.roots.home.join("Documents");
+    for name in ["old1.pdf", "old2.pdf"] {
+        planner.push(Action::Move { from: link.join(name), to: docs.join(name) }, None);
+    }
+    // Link switches to B right after its first check. The later input is
+    // skipped by name, and B's listing is stale because of new.pdf.
+    let flip = link.clone();
+    let target = b.clone();
+    SOURCE_CHECK_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &Path| {
+            if fs::read_link(&flip).is_ok_and(|current| current != target) {
+                fs::remove_file(&flip).unwrap();
+                std::os::unix::fs::symlink(&target, &flip).unwrap();
+            }
+        }))
+    });
+    let result = planner.check_dependencies(1, 2, &mut deps);
+    SOURCE_CHECK_HOOK.with(|hook| hook.borrow_mut().take());
+    assert!(matches!(
+        result,
+        Err(Stop::Problem(message)) if message == "Command 2 depends on files used earlier. Run those commands separately."
+    ));
+    assert_eq!(fs::read_link(&link).unwrap(), b, "the hook ran");
+}
+
+#[test]
+fn a_stable_source_alias_is_accepted_and_an_empty_range_changes_nothing() {
+    let h = home();
+    let dl = h.roots.downloads();
+    let (a, b) = (dl.join("A"), dl.join("B"));
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    std::os::unix::fs::symlink(&a, dl.join("Link")).unwrap();
+    let choices = HashMap::new();
+    let mut planner = Planner::new(&h.roots, &choices);
+    let mut deps = Dependencies::default();
+    planner.push(Action::Move { from: dl.join("x.pdf"), to: b.join("new.pdf") }, None);
+    planner.check_dependencies(0, 1, &mut deps).unwrap();
+    let docs = h.roots.home.join("Documents");
+    for name in ["old1.pdf", "old2.pdf"] {
+        planner.push(Action::Move { from: dl.join("Link").join(name), to: docs.join(name) }, None);
+    }
+    planner.check_dependencies(1, 2, &mut deps).unwrap();
+    let files = deps.files.len();
+    planner.check_dependencies(planner.actions.len(), 3, &mut deps).unwrap();
+    assert_eq!(deps.files.len(), files);
+}
+
+fn depends_on_earlier(h: &Home, cmd: &str) -> bool {
+    matches!(
+        plan(h, cmd),
+        Err(Stop::Problem(message)) if message == "Command 2 depends on files used earlier. Run those commands separately."
+    )
+}
+
+#[test]
+fn a_just_created_folder_read_by_case_variant_or_alias_lists_nothing_stale() {
+    let h = home();
+    let dl = h.roots.downloads();
+    fs::write(dl.join("a.pdf"), b"a").unwrap();
+    std::os::unix::fs::symlink(dl.join("Taxes"), dl.join("TaxLink")).unwrap();
+    // The folder doesn't exist while the plan is built, so its listing is
+    // empty and the later step adds nothing that could be stale.
+    let actions = steps(&h, "create folder named Taxes in Downloads then move PDFs from Downloads/taxes to Documents");
+    assert_eq!(actions, vec![Action::CreateFolder { path: dl.join("Taxes") }]);
+    // An alias that only resolves once the folder exists is refused.
+    assert!(plan(&h, "create folder named Taxes in Downloads then move PDFs from Downloads/TaxLink to Documents").is_err());
+    assert!(!dl.join("Taxes").exists(), "planning never creates the folder");
+}
+
+#[test]
+fn a_written_folder_read_by_case_variant_or_alias_is_refused() {
+    let h = home();
+    let dl = h.roots.downloads();
+    fs::create_dir(dl.join("Archive")).unwrap();
+    fs::write(dl.join("a.pdf"), b"a").unwrap();
+    fs::write(dl.join("Archive/old.pdf"), b"o").unwrap();
+    std::os::unix::fs::symlink(dl.join("Archive"), dl.join("Alias")).unwrap();
+    for read in ["Downloads/archive", "Downloads/ARCHIVE", "Downloads/Alias"] {
+        let cmd = format!("move PDFs from Downloads to Downloads/Archive then move PDFs from {read} to Documents");
+        assert!(depends_on_earlier(&h, &cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn a_source_nested_under_an_earlier_written_folder_is_refused_but_a_sibling_is_not() {
+    let h = home();
+    let dl = h.roots.downloads();
+    fs::create_dir_all(dl.join("Archive/Tax")).unwrap();
+    fs::create_dir_all(dl.join("Archive/Other")).unwrap();
+    fs::write(dl.join("a.pdf"), b"a").unwrap();
+    fs::write(dl.join("Archive/Tax/t.pdf"), b"t").unwrap();
+    std::os::unix::fs::symlink(dl.join("Archive"), dl.join("Alias")).unwrap();
+    for (write, read) in [("Downloads/Archive", "Downloads/Archive/Tax"), ("Downloads/archive", "Downloads/Alias/Tax")] {
+        let cmd = format!("move PDFs from Downloads to {write} then move PDFs from {read} to Documents");
+        assert!(depends_on_earlier(&h, &cmd), "{cmd}");
+    }
+    let actions = steps(&h, "move PDFs from Downloads to Downloads/Archive/Other then move PDFs from Downloads/Archive/Tax to Documents");
+    assert_eq!(
+        actions,
+        vec![
+            Action::Move { from: dl.join("a.pdf"), to: dl.join("Archive/Other/a.pdf") },
+            Action::Move { from: dl.join("Archive/Tax/t.pdf"), to: h.roots.home.join("Documents/t.pdf") },
+        ]
+    );
 }
 
 #[test]

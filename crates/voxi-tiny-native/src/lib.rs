@@ -14,6 +14,28 @@ const PLAN_TOKENIZER_SHA256: &str =
 const PLAN_WEIGHTS_SHA256: &str =
     "7f0c2139e54d682d9acb7bf477ec938975f5f169a049af633ea81beea17deb99";
 
+/// Default Candle's quantized CPU kernels to one thread. Candle reads
+/// `CANDLE_NUM_THREADS` once per process, independently of the rewriter's
+/// dedicated Rayon pool. A valid positive override is kept. An absent, empty,
+/// zero, negative or malformed value becomes `1`; otherwise Candle would fall
+/// back to `RAYON_NUM_THREADS` or the core count.
+///
+/// The variable is process-wide and inherited by child processes. Library
+/// users and test harnesses that never call this keep Candle's own default.
+///
+/// # Safety
+/// Call at process startup while single-threaded, before any model is loaded.
+pub unsafe fn configure_candle_threads() {
+    let valid = std::env::var("CANDLE_NUM_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|threads| threads > 0);
+    if !valid {
+        // SAFETY: the caller guarantees exclusive access to the environment.
+        unsafe { std::env::set_var("CANDLE_NUM_THREADS", "1") };
+    }
+}
+
 #[derive(Debug)]
 pub enum NativeError {
     InvalidInput(String),
@@ -86,12 +108,8 @@ impl NativeRewriter {
         let tokenizer_bytes = verified_bytes(dir, tokenizer)?;
         let model_bytes = verified_bytes(dir, weights)?;
         let ids: ConfigIds = serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
-        let mut model_cfg: serde_json::Value =
-            serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
-        // The Candle decoder cache is designed for one-token incremental decode;
-        // our bounded implementation replays the decoder prefix on each step.
-        model_cfg["use_cache"] = serde_json::Value::Bool(false);
-        let cfg: Config = serde_json::from_value(model_cfg).map_err(model_err)?;
+        let mut cfg: Config = serde_json::from_slice(&cfg_bytes).map_err(model_err)?;
+        cfg.use_cache = true;
         let mut tokenizer = Tokenizer::from_bytes(&tokenizer_bytes)
             .map_err(|e| NativeError::Model(e.to_string()))?;
         // Disable the tokenizer’s built-in truncation
@@ -128,8 +146,23 @@ impl NativeRewriter {
     /// Deterministic CPU greedy rewrite. Errors are refusals; no truncation occurs.
     pub fn rewrite(&mut self, text: &str) -> Result<String, NativeError> {
         let core = &mut self.core;
-        self.pool.install(|| core.rewrite(text))
+        // The model is reused across commands. Discard this command's
+        // attention state even if decoding failed or hit the token limit.
+        self.pool.install(|| {
+            then_reset(
+                core,
+                |core| core.rewrite(text),
+                |core| core.model.clear_kv_cache(),
+            )
+        })
     }
+}
+
+/// Run one command, then reset per-command state whatever the outcome.
+fn then_reset<S, R>(state: &mut S, run: impl FnOnce(&mut S) -> R, reset: impl FnOnce(&mut S)) -> R {
+    let result = run(state);
+    reset(state);
+    result
 }
 
 impl RewriterCore {
@@ -158,33 +191,28 @@ impl RewriterCore {
                 limit: self.max_input,
             });
         }
-        let input: Vec<u32> = input_ids.to_vec();
-        let input = Tensor::new(input, &self.device)
-            .map_err(model_err)?
-            .unsqueeze(0)
-            .map_err(model_err)?;
-        let mut decoder_ids = vec![self.start_id as u32];
+        let input =
+            Tensor::from_slice(input_ids, (1, input_ids.len()), &self.device).map_err(model_err)?;
         let encoder = self.model.encode(&input).map_err(model_err)?;
+        let mut token = self.start_id as u32;
+        let mut generated = Vec::with_capacity(self.max_output);
         for _ in 0..self.max_output {
-            let decoder = Tensor::new(decoder_ids.clone(), &self.device)
-                .map_err(model_err)?
-                .unsqueeze(0)
-                .map_err(model_err)?;
+            // Candle already has the preceding tokens in its self-attention cache.
+            let decoder = Tensor::from_slice(&[token], (1, 1), &self.device).map_err(model_err)?;
             let logits = self.model.decode(&decoder, &encoder).map_err(model_err)?;
             let logits = logits
                 .squeeze(0)
                 .map_err(model_err)?
                 .to_vec1::<f32>()
                 .map_err(model_err)?;
-            let next = greedy_token(&logits)?;
-            if next as usize == self.eos_id {
-                let generated = &decoder_ids[1..];
+            token = greedy_token(&logits)?;
+            if token as usize == self.eos_id {
                 return self
                     .tokenizer
-                    .decode(generated, true)
+                    .decode(&generated, true)
                     .map_err(|e| NativeError::Model(e.to_string()));
             }
-            decoder_ids.push(next);
+            generated.push(token);
         }
         Err(NativeError::NoEos)
     }
@@ -214,7 +242,11 @@ pub fn verify_package_file(file_name: &str, bytes: &[u8]) -> Result<(), NativeEr
         "config.json" => CONFIG_SHA256,
         "tokenizer.json" => PLAN_TOKENIZER_SHA256,
         "model-q8_0.gguf" => PLAN_WEIGHTS_SHA256,
-        _ => return Err(NativeError::PackageMismatch { file: file_name.to_string() }),
+        _ => {
+            return Err(NativeError::PackageMismatch {
+                file: file_name.to_string(),
+            })
+        }
     };
     verify_identity(bytes, expected, file_name)
 }
@@ -271,12 +303,42 @@ mod tests {
 
     #[test]
     fn package_verification_rejects_unknown_names_and_invalid_bytes() {
-        for file in PLAN_FILES.into_iter().chain(["other.json", "../config.json"]) {
+        for file in PLAN_FILES
+            .into_iter()
+            .chain(["other.json", "../config.json"])
+        {
             assert!(matches!(
                 verify_package_file(file, b"invalid file"),
                 Err(NativeError::PackageMismatch { file: rejected }) if rejected == file
             ));
         }
+    }
+
+    #[test]
+    fn per_command_state_is_reset_after_success_and_refusal() {
+        // Stand-in for the decoder cache: each command appends its tokens.
+        let mut cache: Vec<u32> = Vec::new();
+        let mut command = |tokens: &[u32], ok: bool| {
+            then_reset(
+                &mut cache,
+                |cache| {
+                    assert!(cache.is_empty(), "stale state from an earlier command");
+                    cache.extend_from_slice(tokens);
+                    if ok {
+                        Ok(cache.len())
+                    } else {
+                        Err(NativeError::NoEos)
+                    }
+                },
+                Vec::clear,
+            )
+        };
+        assert_eq!(command(&[1, 2], true).unwrap(), 2);
+        assert!(matches!(
+            command(&[3, 4, 5], false),
+            Err(NativeError::NoEos)
+        ));
+        assert_eq!(command(&[6], true).unwrap(), 1);
     }
 
     #[test]
@@ -289,6 +351,28 @@ mod tests {
                 .expect("missing model must refuse");
             assert!(error.to_string().contains("missing"), "{error}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires VOXI_PLAN_MODEL_DIR pointing to the pinned plan model"]
+    fn incremental_decode_is_isolated_after_success_and_token_limit() {
+        let dir = std::env::var_os("VOXI_PLAN_MODEL_DIR").expect("model path");
+        let mut model = NativeRewriter::load_plan(dir).unwrap();
+        // Exact outputs from the uncached decoder for this package.
+        let daily = "create a folder in downloads called PDFS and move pdfs into it everyday";
+        let daily_plan = r#"["plan",[["mkdir","PDFS","Downloads"],["move","pdfs","Downloads",["ref",0]]],["repeat",1,"days",null]]"#;
+        let transfer = "move PDFs from Downloads to Documents";
+        let transfer_plan = r#"["plan",[["move","pdfs","Downloads","Documents"]],null]"#;
+
+        assert_eq!(model.rewrite(daily).unwrap(), daily_plan);
+        assert_eq!(model.rewrite(transfer).unwrap(), transfer_plan);
+
+        let limit = model.core.max_output;
+        model.core.max_output = 8;
+        assert!(matches!(model.rewrite(daily), Err(NativeError::NoEos)));
+        model.core.max_output = limit;
+        assert_eq!(model.rewrite(transfer).unwrap(), transfer_plan);
+        assert_eq!(model.rewrite(daily).unwrap(), daily_plan);
     }
 
     #[test]
